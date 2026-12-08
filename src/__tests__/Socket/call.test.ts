@@ -206,6 +206,10 @@ describe('relay ack parsing', () => {
 		expect(relay?.endpoints[1]).toMatchObject({ port: 5000, relayName: 'relay-b', ipv6: true })
 		expect(relay?.endpoints[1]?.ip).toContain('2001:db8')
 		expect(relay?.relayNames).toEqual(['relay-a', 'relay-b'])
+		expect(relay?.tokenCount).toBe(1)
+		expect(relay?.authTokenCount).toBe(1)
+		expect(relay?.endpoints[0]?.token?.toString()).toBe('tok-bytes')
+		expect(relay?.endpoints[0]?.authToken?.toString()).toBe('auth-bytes')
 	})
 
 	it('rejects malformed endpoint blobs', () => {
@@ -439,6 +443,42 @@ describe('call engine with a mock socket', () => {
 		await new Promise(r => setTimeout(r, 20))
 		expect(events).toContain('ended:terminated')
 		await engine.end()
+	})
+
+	it('addresses the offer to the callee bare LID when PN mapping exists', async () => {
+		const { sock, queriedNodes, encrypted } = makeMockSock()
+		sock.signalRepository.lidMapping = {
+			getLIDForPN: async () => '987654321:0@lid'
+		}
+		sock.getUSyncDevices = async jids => {
+			expect(jids).toEqual(['987654321@lid'])
+			return [
+				{ jid: '987654321@lid', user: '987654321', device: 0 },
+				{ jid: '987654321:3@lid', user: '987654321', device: 3 }
+			]
+		}
+		const engine = makeCallEngine(sock, { disableTransport: true, ffprobePath: '/nonexistent/ffprobe' })
+		const handle = await engine.call('923001234567', mediaFile())
+		const offerNode = queriedNodes.find(n => (n.content as BinaryNode[])[0]?.tag === 'offer')
+		expect(offerNode?.attrs.to).toBe('987654321@lid')
+		expect(encrypted.map(e => e.jid)).toEqual(['987654321@lid', '987654321:3@lid'])
+		await handle.hangup()
+		await engine.end()
+	})
+
+	it('surfaces an offer ack error instead of silently ending', async () => {
+		const { sock } = makeMockSock()
+		const originalQuery = sock.query
+		sock.query = async node => {
+			const child = (node.content as BinaryNode[])[0]
+			if (child?.tag === 'offer') {
+				return { tag: 'ack', attrs: { id: node.attrs.id ?? '', class: 'call', type: 'offer', error: '401' } }
+			}
+			return originalQuery(node)
+		}
+		const engine = makeCallEngine(sock, { disableTransport: true, ffprobePath: '/nonexistent/ffprobe' })
+		await expect(engine.call('923001234567', mediaFile())).rejects.toThrow(/offer rejected by server \(ack error=401\)/)
+		await engine.end(true)
 	})
 
 	it('rejects missing media and enforces maxConcurrentCalls', async () => {

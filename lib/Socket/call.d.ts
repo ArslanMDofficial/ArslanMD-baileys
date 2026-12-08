@@ -107,6 +107,10 @@ export type RelayEndpoint = {
     tokenId?: string;
     authTokenId?: string;
     ipv6: boolean;
+    /** Endpoint-specific relay token selected by token_id. Never logged. */
+    token?: Buffer;
+    /** Endpoint-specific auth token selected by auth_token_id. Never logged. */
+    authToken?: Buffer;
 };
 export type RelayInfo = {
     participant?: string;
@@ -117,6 +121,8 @@ export type RelayInfo = {
     hbhKey?: Buffer;
     endpoints: RelayEndpoint[];
     relayNames: string[];
+    tokenCount: number;
+    authTokenCount: number;
 };
 export declare const parseRelayEndpoint: (content: Buffer, attrs?: Record<string, string>) => RelayEndpoint | undefined;
 /** Parse the `<relay>` node from an offer ack (or a later transport stanza). */

@@ -94,11 +94,15 @@ export type CallEndedReason = 'hangup' | 'rejected' | 'terminated' | 'timeout' |
  * - `connected` — callee accepted; media is flowing (or about to)
  * - `item` — `{ index, kind }` a media item (audio/video) started playing
  * - `downgraded` — video was dropped, call continues as audio-only
- * - `ended` — `(reason: CallEndedReason)` call is over, resources released
+ * - `ended` — `(reason: CallEndedReason, detail?: string)` call is over, resources released
  * - `error` — `(err: Error)` non-fatal or fatal error (only emitted if listened to)
  */
 export interface CallHandle extends EventEmitter {
 	readonly callId: string
+	/** Last error seen by the session, kept even if no `error` listener was attached yet. */
+	readonly lastError?: Error
+	/** Short human-readable detail for why the call ended, when known. */
+	readonly endedDetail?: string
 	/** Toggle silence: sends silence frames + mute stanza. Resolves to the new muted state. */
 	silent: () => Promise<boolean>
 	hangup: () => Promise<void>

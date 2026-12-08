@@ -90,6 +90,12 @@ export const deviceQualifiedLid = (lidOrId: string, fallbackDevice = 0): string 
 	return `${decoded.user}:${decoded.device ?? fallbackDevice}@lid`
 }
 
+const maskJid = (jid: string): string => {
+	const decoded = jidDecode(jid)
+	if (!decoded?.user) return '***'
+	return `***${decoded.user.slice(-4)}@${decoded.server}`
+}
+
 export const normalizeCalleeJid = (phoneOrJid: string): string => {
 	const raw = String(phoneOrJid || '').trim()
 	if (!raw) throw new Boom('call: phone number or JID is required', { statusCode: 400 })
@@ -384,6 +390,10 @@ export type RelayEndpoint = {
 	tokenId?: string
 	authTokenId?: string
 	ipv6: boolean
+	/** Endpoint-specific relay token selected by token_id. Never logged. */
+	token?: Buffer
+	/** Endpoint-specific auth token selected by auth_token_id. Never logged. */
+	authToken?: Buffer
 }
 
 export type RelayInfo = {
@@ -395,6 +405,8 @@ export type RelayInfo = {
 	hbhKey?: Buffer
 	endpoints: RelayEndpoint[]
 	relayNames: string[]
+	tokenCount: number
+	authTokenCount: number
 }
 
 const nodeContentBuffer = (node: BinaryNode | undefined): Buffer | undefined => {
@@ -453,13 +465,27 @@ export const parseRelayInfo = (root: BinaryNode | undefined): RelayInfo | undefi
 	if (!relay) return undefined
 	const childBuf = (tag: string) => nodeContentBuffer(getBinaryNodeChild(relay, tag) ?? findNodeDeep(relay, tag))
 	const keyBuf = childBuf('key')
+	const tokenTable = new Map<string, Buffer>()
+	const authTokenTable = new Map<string, Buffer>()
+	for (const node of getAllBinaryNodeChildren(relay)) {
+		const content = nodeContentBuffer(node)
+		if (!content?.length) continue
+		if (node.tag === 'token') tokenTable.set(node.attrs['id'] ?? String(tokenTable.size), content)
+		if (node.tag === 'auth_token' || node.tag === 'auth-token') {
+			authTokenTable.set(node.attrs['id'] ?? String(authTokenTable.size), content)
+		}
+	}
 	const endpoints: RelayEndpoint[] = []
 	for (const teNode of collectNodesDeep(relay, ['te', 'te2'])) {
 		const content = nodeContentBuffer(teNode)
 		const endpoint = content
 			? parseRelayEndpoint(content, teNode.attrs)
 			: parseRelayEndpoint(Buffer.alloc(0), teNode.attrs)
-		if (endpoint && endpoint.port > 0) endpoints.push(endpoint)
+		if (endpoint && endpoint.port > 0) {
+			endpoint.token = tokenTable.get(endpoint.tokenId ?? '0') ?? tokenTable.values().next().value
+			endpoint.authToken = authTokenTable.get(endpoint.authTokenId ?? '0') ?? authTokenTable.values().next().value
+			endpoints.push(endpoint)
+		}
 	}
 	const participantNode = findNodeDeep(relay, 'participant')
 	const relayNames = Array.from(new Set(endpoints.map(e => e.relayName).filter((n): n is string => !!n)))
@@ -470,7 +496,9 @@ export const parseRelayInfo = (root: BinaryNode | undefined): RelayInfo | undefi
 		keyText: keyBuf ? keyBuf.toString('utf8').trim() : undefined,
 		hbhKey: childBuf('hbh_key') ?? childBuf('hbh-key'),
 		endpoints,
-		relayNames
+		relayNames,
+		tokenCount: tokenTable.size,
+		authTokenCount: authTokenTable.size
 	}
 }
 
@@ -820,6 +848,8 @@ class CallSession extends EventEmitter implements CallHandle {
 	transportStarted = false
 	sentRelayLatency = false
 	mediaIndex = 0
+	lastError?: Error
+	endedDetail?: string
 
 	private sock: CallSocketDeps
 	private opts: Required<Pick<CallEngineOptions, 'ffmpegPath' | 'ffprobePath'>> & CallEngineOptions
@@ -902,7 +932,12 @@ class CallSession extends EventEmitter implements CallHandle {
 	}
 
 	emitError(err: Error): void {
-		this.log.error('call error', { callId: this.callId, err: err.message })
+		this.lastError = err
+		this.log.error('call error', {
+			callId: this.callId,
+			err: err.message,
+			stack: err.stack?.split('\n').slice(0, 6).join(' | ').slice(0, 800)
+		})
 		if (this.listenerCount('error') > 0) this.emit('error', err)
 	}
 
@@ -924,7 +959,7 @@ class CallSession extends EventEmitter implements CallHandle {
 		})
 		this.log.info('sending call offer', {
 			callId: this.callId,
-			to: this.calleeJid,
+			to: maskJid(this.calleeJid),
 			devices: destinations.length,
 			video: this.videoRequested,
 			audioCodec: 'opus-experiment'
@@ -933,6 +968,17 @@ class CallSession extends EventEmitter implements CallHandle {
 			callId: this.callId
 		})
 		const ack = await this.sock.query(node, 30000)
+		this.log.info('offer ack received', {
+			callId: this.callId,
+			ackTag: ack.tag,
+			ackClass: ack.attrs['class'],
+			ackType: ack.attrs['type'],
+			ackError: ack.attrs['error'],
+			childTags: getAllBinaryNodeChildren(ack).map(child => child.tag)
+		})
+		if (ack.attrs['error'] && ack.attrs['error'] !== '0') {
+			throw new Boom(`call offer rejected by server (ack error=${ack.attrs['error']})`, { statusCode: 502 })
+		}
 		const relay = parseRelayInfo(ack)
 		if (relay) {
 			this.relay = relay
@@ -941,8 +987,13 @@ class CallSession extends EventEmitter implements CallHandle {
 				relayEndpoints: relay.endpoints.length,
 				relayNames: relay.relayNames,
 				hasToken: !!relay.token,
+				tokenCount: relay.tokenCount,
 				hasAuthToken: !!relay.authToken,
-				hasKey: !!relay.keyText
+				authTokenCount: relay.authTokenCount,
+				hasKey: !!relay.keyText,
+				keyLength: relay.keyText?.length ?? 0,
+				endpointPorts: relay.endpoints.map(endpoint => endpoint.port),
+				endpointIpv6: relay.endpoints.map(endpoint => endpoint.ipv6)
 			})
 		} else {
 			this.log.warn('offer ack had no <relay>; waiting for transport stanza', { callId: this.callId })
@@ -982,8 +1033,9 @@ class CallSession extends EventEmitter implements CallHandle {
 				})
 				if (!this.opts.disableTransport) {
 					void this.startTransport().catch(err => {
-						this.emitError(err instanceof Error ? err : new Error(String(err)))
-						void this.finish('error', true)
+						const error = err instanceof Error ? err : new Error(String(err))
+						this.emitError(error)
+						void this.finish('error', true, error.message)
 					})
 				}
 			}
@@ -1070,10 +1122,16 @@ class CallSession extends EventEmitter implements CallHandle {
 	}
 
 	/** End the call once, releasing timers/processes/transport. */
-	async finish(reason: CallEndedReason, sendTerminate: boolean): Promise<void> {
+	async finish(reason: CallEndedReason, sendTerminate: boolean, detail?: string): Promise<void> {
 		if (this.ended) return
 		this.ended = true
-		this.log.info('call ended', { callId: this.callId, reason, downlinkRtp: this.downlinkRtpCount })
+		this.endedDetail = detail ?? (reason === 'error' ? this.lastError?.message : undefined)
+		this.log.info('call ended', {
+			callId: this.callId,
+			reason,
+			detail: this.endedDetail,
+			downlinkRtp: this.downlinkRtpCount
+		})
 		if (this.ringingTimer) clearTimeout(this.ringingTimer)
 		if (this.keepaliveTimer) clearInterval(this.keepaliveTimer)
 		if (this.pacerTimer) clearTimeout(this.pacerTimer)
@@ -1113,7 +1171,7 @@ class CallSession extends EventEmitter implements CallHandle {
 			}
 		}
 		this.onEnded(this)
-		this.emit('ended', reason)
+		this.emit('ended', reason, this.endedDetail)
 	}
 
 	private downgrade(why: string): void {
@@ -1128,7 +1186,7 @@ class CallSession extends EventEmitter implements CallHandle {
 	// -- transport (werift data channel + private STUN) ------------------------
 
 	private buildRemoteAnswerSdp(localSdp: string, endpoint: RelayEndpoint, port: number): string {
-		const authToken = this.relay?.authToken ?? this.relay?.token ?? Buffer.alloc(0)
+		const authToken = endpoint.authToken ?? this.relay?.authToken ?? endpoint.token ?? this.relay?.token ?? Buffer.alloc(0)
 		const ufrag = authToken.toString('base64')
 		const pwd = this.relay?.keyText ?? ''
 		if (pwd.length < 22) {
@@ -1169,11 +1227,23 @@ class CallSession extends EventEmitter implements CallHandle {
 	async startTransport(): Promise<void> {
 		if (this.transportStarted || this.ended) return
 		this.transportStarted = true
+		this.log.info('relay transport starting', {
+			callId: this.callId,
+			endpoints: this.relay?.endpoints.length ?? 0,
+			tokenCount: this.relay?.tokenCount ?? 0,
+			authTokenCount: this.relay?.authTokenCount ?? 0,
+			hasKey: !!this.relay?.keyText
+		})
 		if (!this.relay?.endpoints.length) {
 			throw new Boom('call: no relay endpoints in offer ack', { statusCode: 502 })
 		}
-		if (!this.relay.token || !this.relay.authToken || !this.relay.keyText) {
-			throw new Boom('call: relay ack missing token/auth_token/key', { statusCode: 502 })
+		const missingRelayFields = [
+			...(!this.relay.token && !this.relay.endpoints.some(endpoint => endpoint.token) ? ['token'] : []),
+			...(!this.relay.authToken && !this.relay.endpoints.some(endpoint => endpoint.authToken) ? ['auth_token'] : []),
+			...(!this.relay.keyText ? ['key'] : [])
+		]
+		if (missingRelayFields.length) {
+			throw new Boom(`call: relay ack missing ${missingRelayFields.join('/')}`, { statusCode: 502 })
 		}
 		let werift: { RTCPeerConnection: new (config?: unknown) => PeerConnectionLike }
 		try {
@@ -1187,6 +1257,7 @@ class CallSession extends EventEmitter implements CallHandle {
 				{ statusCode: 500 }
 			)
 		}
+		this.log.info('werift loaded for call transport', { callId: this.callId })
 		const endpoints = [...this.relay.endpoints].sort((a, b) => Number(a.ipv6) - Number(b.ipv6))
 		let lastError: Error | undefined
 		for (const endpoint of endpoints) {
@@ -1194,6 +1265,14 @@ class CallSession extends EventEmitter implements CallHandle {
 			for (const port of ports) {
 				if (this.ended) return
 				try {
+					this.log.info('relay transport attempt', {
+						callId: this.callId,
+						relayName: endpoint.relayName,
+						port,
+						ipv6: endpoint.ipv6,
+						hasEndpointToken: !!endpoint.token,
+						hasEndpointAuthToken: !!endpoint.authToken
+					})
 					await this.tryTransportEndpoint(werift.RTCPeerConnection, endpoint, port)
 					this.relayReady = true
 					this.log.info('relay transport ready (allocate ok)', {
@@ -1253,8 +1332,10 @@ class CallSession extends EventEmitter implements CallHandle {
 		const onMessage = (data: unknown) => this.handleDataChannelMessage(data)
 		dc.onmessage = event => onMessage(event.data)
 		dc.onMessage?.subscribe(onMessage)
+		this.log.info('creating werift peer connection offer', { callId: this.callId, port })
 		const offer = await pc.createOffer()
 		await pc.setLocalDescription(offer)
+		this.log.info('werift local description set', { callId: this.callId, port, iceGatheringState: pc.iceGatheringState })
 		// Give ICE a moment to gather host candidates into the local SDP.
 		await Promise.race([
 			new Promise<void>(resolve => {
@@ -1269,12 +1350,13 @@ class CallSession extends EventEmitter implements CallHandle {
 		])
 		const localSdp = (pc as { localDescription?: { sdp?: string } }).localDescription?.sdp ?? offer.sdp ?? ''
 		await pc.setRemoteDescription({ type: 'answer', sdp: this.buildRemoteAnswerSdp(localSdp, endpoint, port) })
+		this.log.info('werift remote relay answer set; waiting for data channel', { callId: this.callId, port })
 		await opened
 		this.log.info('data channel open, sending STUN allocate', { callId: this.callId, port })
-		await this.allocateRelay()
+		await this.allocateRelay(endpoint)
 	}
 
-	private allocateRelay(): Promise<void> {
+	private allocateRelay(endpoint: RelayEndpoint): Promise<void> {
 		return new Promise((resolve, reject) => {
 			this.allocateTxn = randomBytes(12)
 			const deadline = Date.now() + 8000
@@ -1289,7 +1371,7 @@ class CallSession extends EventEmitter implements CallHandle {
 				try {
 					this.dc?.send(
 						buildStunAllocate({
-							relayToken: this.relay!.token!,
+							relayToken: endpoint.token ?? this.relay!.token!,
 							ssrcs: this.ssrcSlots,
 							connectionId: this.connectionId,
 							integrityKey: Buffer.from(this.relay!.keyText!, 'utf8'),
@@ -1477,6 +1559,11 @@ class CallSession extends EventEmitter implements CallHandle {
 	startMedia(): void {
 		if (this.mediaStarted || this.ended) return
 		this.mediaStarted = true
+		this.log.info('call media starting', {
+			callId: this.callId,
+			video: this.videoActive,
+			ffmpegPath: this.opts.ffmpegPath
+		})
 		this.emit('item', { index: this.mediaIndex, kind: this.videoActive ? 'video' : 'audio' })
 		this.startAudioDecode()
 		if (this.videoActive) this.startVideoDecode()
@@ -1706,8 +1793,40 @@ export const makeCallEngine = (sock: CallSocketDeps, opts: CallEngineOptions = {
 			log.warn('authState.creds.me.lid missing; deriving call-creator from me.id (may be rejected by server)')
 			callCreator = deviceQualifiedLid(me.id)
 		}
-		const calleeJid = normalizeCalleeJid(phoneOrJid)
+		let calleeJid = normalizeCalleeJid(phoneOrJid)
+		log.info('call starting', {
+			to: maskJid(calleeJid),
+			ffmpegPath: opts.ffmpegPath || 'ffmpeg',
+			ffprobePath: opts.ffprobePath || 'ffprobe'
+		})
+		// WhatsApp call offers are addressed to the peer's bare LID, not the
+		// phone-number JID. Resolve PN -> LID when the socket can; a failed
+		// lookup keeps the PN JID so the failure stays visible in ack logs.
+		if (calleeJid.endsWith('@s.whatsapp.net') && sock.signalRepository.lidMapping?.getLIDForPN) {
+			try {
+				const lid = await sock.signalRepository.lidMapping.getLIDForPN(calleeJid)
+				const decodedLid = lid ? jidDecode(lid) : undefined
+				if (decodedLid?.user) {
+					calleeJid = `${decodedLid.user}@lid`
+					log.info('callee LID resolved for call offer', { to: maskJid(calleeJid) })
+				} else {
+					log.warn('callee LID lookup returned no LID; using phone-number JID for call offer', {
+						to: maskJid(calleeJid)
+					})
+				}
+			} catch (err) {
+				log.warn('callee LID lookup failed; using phone-number JID for call offer', {
+					to: maskJid(calleeJid),
+					err: err instanceof Error ? err.message : String(err)
+				})
+			}
+		}
 		const probe = await probeMedia(opts.ffprobePath || 'ffprobe', mediaPath)
+		log.info('call media probed', {
+			hasAudio: probe.hasAudio,
+			hasVideo: probe.hasVideo,
+			durationSec: probe.durationSec
+		})
 		const video = !!options.video || probe.hasVideo
 		if (video && !probe.hasVideo && options.video) {
 			log.warn('video requested but media has no video stream; sending video offer anyway', { mediaPath })
@@ -1729,8 +1848,15 @@ export const makeCallEngine = (sock: CallSocketDeps, opts: CallEngineOptions = {
 		}
 		if (!deviceJids.length) deviceJids = [calleeJid]
 		deviceJids = Array.from(new Set(deviceJids))
+		log.info('callee devices resolved for call', {
+			to: maskJid(calleeJid),
+			devices: deviceJids.length,
+			deviceServers: deviceJids.map(jid => jidDecode(jid)?.server)
+		})
 		if (sock.assertSessions) {
+			log.info('asserting Signal sessions for call devices', { devices: deviceJids.length })
 			await sock.assertSessions(deviceJids)
+			log.info('Signal sessions asserted for call devices', { devices: deviceJids.length })
 		} else {
 			log.warn('sock.assertSessions missing; encrypting without session assertion')
 		}
@@ -1746,6 +1872,10 @@ export const makeCallEngine = (sock: CallSocketDeps, opts: CallEngineOptions = {
 			destinations.push({ jid, type, ciphertext })
 		}
 		if (!destinations.length) throw new Boom('call: no callee devices to encrypt for', { statusCode: 502 })
+		log.info('call key encrypted for callee devices', {
+			destinations: destinations.length,
+			types: destinations.map(destination => destination.type)
+		})
 
 		let deviceIdentity: Uint8Array | undefined
 		if (destinations.some(d => d.type === 'pkmsg')) {
@@ -1775,8 +1905,10 @@ export const makeCallEngine = (sock: CallSocketDeps, opts: CallEngineOptions = {
 		try {
 			await session.sendOffer(destinations, deviceIdentity)
 		} catch (err) {
+			const error = err instanceof Error ? err : new Error(String(err))
+			session.emitError(error)
 			active.delete(callId)
-			await session.finish('error', false).catch(() => undefined)
+			await session.finish('error', false, error.message).catch(() => undefined)
 			throw err
 		}
 		return session
