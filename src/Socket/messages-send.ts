@@ -195,13 +195,14 @@ export const buildArticleCardContent = (opts: ArticleCardOptions) => {
 	}
 }
 
-// ArslanMD: binary wrappers WhatsApp expects around interactive,
+// ArslanMD: binary wrapper WhatsApp expects around interactive,
 // legacy button and carousel messages. The <biz> node carries the nested
 // native_flow node (the form WhatsApp Web sends); without it the stanza
-// relays but WhatsApp never renders the buttons. Private chats also
-// require the bot node (biz_bot: '1'); groups need biz only.
-export const buildInteractiveNodes = (jid: string): BinaryNode[] => {
-	const nodes: BinaryNode[] = [
+// relays but WhatsApp never renders the buttons. Only the <biz> node is
+// sent, in private chats and groups alike — an extra <bot> sibling node
+// stops WhatsApp rendering the buttons in private chats (verified live).
+export const buildInteractiveNodes = (_jid: string): BinaryNode[] => {
+	return [
 		{
 			tag: 'biz',
 			attrs: {},
@@ -214,11 +215,6 @@ export const buildInteractiveNodes = (jid: string): BinaryNode[] => {
 			]
 		}
 	]
-	if (!isJidGroup(jid)) {
-		nodes.push({ tag: 'bot', attrs: { biz_bot: '1' } })
-	}
-
-	return nodes
 }
 
 export const makeMessagesSocket = (config: SocketConfig) => {

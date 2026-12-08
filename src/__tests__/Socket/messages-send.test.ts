@@ -167,12 +167,18 @@ describe('arslanmd-baileys socket helpers — content builders', () => {
 			expect(nativeFlow?.attrs.name).toBe('mixed')
 		})
 
-		it('adds the bot sibling node for private chats', () => {
+		it('sends only the biz node for private chats, with no bot node', () => {
 			const nodes = buildInteractiveNodes('923001234567@s.whatsapp.net')
-			expect(nodes.length).toBe(2)
+			expect(nodes.length).toBe(1)
 			expect(nodes[0]?.tag).toBe('biz')
-			expect(nodes[1]?.tag).toBe('bot')
-			expect(nodes[1]?.attrs.biz_bot).toBe('1')
+			const interactive = (nodes[0]!.content as BinaryNode[])[0]
+			expect(interactive?.tag).toBe('interactive')
+			expect(interactive?.attrs.type).toBe('native_flow')
+			expect(interactive?.attrs.v).toBe('1')
+			const nativeFlow = ((interactive?.content as BinaryNode[]) || [])[0]
+			expect(nativeFlow?.tag).toBe('native_flow')
+			expect(nativeFlow?.attrs.v).toBe('9')
+			expect(nativeFlow?.attrs.name).toBe('mixed')
 		})
 	})
 

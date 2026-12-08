@@ -50,7 +50,7 @@ export declare const buildArticleCardContent: (opts: ArticleCardOptions) => {
         };
     };
 };
-export declare const buildInteractiveNodes: (jid: string) => BinaryNode[];
+export declare const buildInteractiveNodes: (_jid: string) => BinaryNode[];
 export declare const makeMessagesSocket: (config: SocketConfig) => {
     userDevicesCache: import("../Types/index.js").PossiblyExtendedCacheStore | NodeCache<JidWithDevice[]>;
     devicesMutex: {
