@@ -4,6 +4,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { proto } from '../../../WAProto/index.js'
 import {
+	buildCallAudioEncodeArgs,
 	buildCallOfferNode,
 	buildRtcpSdes,
 	buildStreamSubscription,
@@ -13,8 +14,10 @@ import {
 	deriveSsrc,
 	deriveSrtpKeys,
 	deviceQualifiedLid,
+	isStandardOpusToc,
 	makeCallEngine,
 	normalizeCalleeJid,
+	opusPacketDurationMs,
 	packetizeH264AccessUnit,
 	parseOggOpusPackets,
 	parseRelayEndpoint,
@@ -65,6 +68,37 @@ describe('call engine crypto (known-answer)', () => {
 		expect(deriveSsrc(CALL_ID, 0, LID)).toBe(75737361)
 		expect(deriveSsrc(CALL_ID, 1, LID)).toBe(3437615735)
 		expect(deriveSsrc(CALL_ID, 0, LID)).not.toBe(deriveSsrc(CALL_ID, 0, '123456789:1@lid'))
+	})
+})
+
+describe('call audio encoding (standard-Opus TOC routing)', () => {
+	it('encodes at 48 kHz low-delay so the TOC routes to the stock Opus decoder', () => {
+		const args = buildCallAudioEncodeArgs('/tmp/media.mp3')
+		// 16 kHz voip produced TOC 0xbb, which the receiver parses as an
+		// inactive MLow frame (silence). 48 kHz low-delay pins TOC 0xfb.
+		expect(args).toContain('48000')
+		expect(args).toContain('lowdelay')
+		expect(args).toContain('constrained')
+		expect(args).not.toContain('16000')
+		expect(args).not.toContain('voip')
+		const frameIdx = args.indexOf('-frame_duration')
+		expect(args[frameIdx + 1]).toBe('60')
+	})
+
+	it('classifies TOC bytes by the receiver routing rule', () => {
+		expect(isStandardOpusToc(Buffer.from([0xfb, 0x83]))).toBe(true) // config 31 code 3
+		expect(isStandardOpusToc(Buffer.from([0xdb, 0x83]))).toBe(true) // config 27 code 3
+		expect(isStandardOpusToc(Buffer.from([0xf8, 0xff, 0xfe]))).toBe(true) // silence frame
+		expect(isStandardOpusToc(Buffer.from([0xbb, 0x83]))).toBe(false) // old wideband TOC -> MLow silence
+		expect(isStandardOpusToc(Buffer.from([0x50, 0x01]))).toBe(false) // MLow speech TOC
+		expect(isStandardOpusToc(Buffer.alloc(0))).toBe(false)
+	})
+
+	it('reads 60 ms packet duration from config 31 code 3 with 3 frames', () => {
+		expect(opusPacketDurationMs(Buffer.from([0xfb, 0x83]))).toBe(60)
+		expect(opusPacketDurationMs(Buffer.from([0xbb, 0x83]))).toBe(60)
+		expect(opusPacketDurationMs(Buffer.from([0xf8, 0xff, 0xfe]))).toBe(20)
+		expect(opusPacketDurationMs(Buffer.alloc(0))).toBe(0)
 	})
 })
 

@@ -719,14 +719,16 @@ Requirements: a paired socket (its LID is the call creator identity),
 `ffmpeg`/`ffprobe` on the host, and the `werift` dependency (installed with
 this package; loaded lazily only when a call is placed).
 
-> **Honest codec note:** WhatsApp's wire audio codec is **MLow**, not Opus.
-> The engine currently sends native Opus (60 ms frames) as an experiment —
-> the call connects and media packets flow, but the callee may hear silence
-> until an MLow encoder is available. This is logged on every call as
-> `audio codec=opus-experiment`. A few offer/transport constants (privacy
-> blob, capability bitfield, relay DTLS fingerprint) are documented
-> placeholders in `src/Socket/call.ts` pending a live capture, and a warning
-> is logged whenever they are used.
+> **Honest codec note:** WhatsApp's primary wire audio codec is **MLow**.
+> The receiver routes each audio payload by the top two bits of its first
+> byte: `11` goes to the stock Opus decoder, anything else is parsed as
+> MLow. The engine therefore encodes standard Opus with TOC `0xfb`
+> (48 kHz, low-delay, 60 ms packets) so frames reach the Opus decoder;
+> wideband Opus (TOC `0xbb`) is read as MLow comfort noise and heard as
+> silence. Audible playback is still being validated live. A few
+> offer/transport constants (privacy blob, capability bitfield, relay
+> DTLS fingerprint) come from public protocol documentation, and a
+> warning is logged whenever they are used.
 
 ### 🔔 Events to listen for
 
