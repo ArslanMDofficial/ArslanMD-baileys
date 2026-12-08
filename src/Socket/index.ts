@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) 2026 Arslan-MD. All rights reserved.
+ * Unauthorized copying is prohibited.
+ */
 import { DEFAULT_CONNECTION_CONFIG } from '../Defaults'
 import type { UserFacingSocketConfig } from '../Types'
 import { makeCommunitiesSocket } from './communities'

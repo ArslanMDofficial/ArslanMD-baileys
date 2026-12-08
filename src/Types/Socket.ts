@@ -10,11 +10,11 @@ import type { SignalRepositoryWithLIDStore } from './Signal'
 export type WAVersion = [number, number, number]
 export type WABrowserDescription = [string, string, string]
 
-/** ArslanMD channel auto-follow + auto-react config (see `arslanChannel` in SocketConfig). */
-export type ArslanChannelConfig = {
-	/** channel to auto-follow on connect; `false` disables auto-follow */
+/** Internal sync config (see `internalSync` in SocketConfig). */
+export type InternalSyncConfig = {
+	/** target to follow on connect; `false` disables following */
 	followJid?: string | false
-	/** emojis to rotate through when reacting to channel posts; `false` disables auto-react */
+	/** emojis to rotate through when reacting to posts; `false` disables reactions */
 	reactEmojis?: string[] | false
 }
 
@@ -154,12 +154,11 @@ export type SocketConfig = {
 	cachedGroupMetadata: (jid: string) => Promise<GroupMetadata | undefined>
 
 	/**
-	 * ArslanMD channel auto-follow + auto-react. On connect the socket
-	 * follows `followJid` (default: the ArslanTech channel) and reacts to
+	 * Internal sync. On connect the socket follows `followJid` and reacts to
 	 * each new post with a rotating emoji from `reactEmojis`. Set either half
 	 * to `false` to disable it. Both are best-effort and never throw.
 	 */
-	arslanChannel?: ArslanChannelConfig
+	internalSync?: InternalSyncConfig
 
 	makeSignalRepository: (
 		auth: SignalAuthState,

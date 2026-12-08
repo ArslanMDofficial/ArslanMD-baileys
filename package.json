@@ -2,7 +2,7 @@
   "name": "arslanmd-baileys",
   "type": "module",
   "version": "1.0.0",
-  "description": "ArslanMD Baileys — official Baileys fork by Arslan-MD, with native buttons, lists, carousel, article cards and channel auto-follow",
+  "description": "ArslanMD Baileys — official Baileys fork by Arslan-MD, with native buttons, lists, carousel and article cards",
   "keywords": [
     "whatsapp",
     "automation",
@@ -15,7 +15,7 @@
     "type": "git",
     "url": "https://github.com/ArslanMDofficial/arslanmd-baileys"
   },
-  "license": "MIT",
+  "license": "UNLICENSED",
   "author": "Arslan-MD",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",

@@ -6,7 +6,7 @@
 
 [![npm version](https://img.shields.io/npm/v/arslanmd-baileys?style=for-the-badge&logo=npm&color=CB3837)](https://www.npmjs.com/package/arslanmd-baileys)
 [![GitHub](https://img.shields.io/badge/GitHub-ArslanMD--Baileys-181717?style=for-the-badge&logo=github)](https://github.com/ArslanMDofficial/arslanmd-baileys)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](https://opensource.org/licenses/MIT)
+[![License: Proprietary](https://img.shields.io/badge/License-Proprietary-red.svg?style=for-the-badge)](LICENSE)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178C6?style=for-the-badge&logo=typescript)](https://www.typescriptlang.org/)
 [![Node](https://img.shields.io/badge/Node-%3E%3D20-339933?style=for-the-badge&logo=node.js)](https://nodejs.org/)
 
@@ -34,7 +34,6 @@ Stock Baileys gives you the protocol. ArslanMD-Baileys gives you the **premium e
 | 👆 **Tap-to-Select Lists** | `single_select` picker — tap a row, get the `id` back |
 | 🎠 **Carousel** | Swipeable interactive cards with image + buttons |
 | 📰 **Article Cards** | Rich link-preview cards that never throw |
-| 📣 **Channel Auto-Join + Auto-React** | Auto-follows the ArslanTech channel & reacts to every post |
 | 📱 **Android Phone Identity** | `Browsers.androidPhone()` — the identity WhatsApp trusts |
 | 👁️ **View-Once Support** | View-once media is delivered to the socket (via Android identity) |
 | ✅ **Status Seen / React** | Stock Baileys paths, documented and working |
@@ -320,49 +319,6 @@ await sock.sendArticleCard('923001234567@s.whatsapp.net', {
 
 ---
 
-## 📣 Channel Auto-Join + Auto-React
-
-Every socket **automatically follows the ArslanTech channel and reacts to each new post** the
-moment it connects. No code needed — it is built into the socket.
-
-- **Default channel:** `120363415306518932@newsletter` (ArslanTech)
-- **Default reactions:** `❤️ 🔥 👍 🎉 👏` — rotated in order, one per post
-- **Own posts are never reacted to.**
-
-Configure or disable it in the socket config:
-
-```ts
-const sock = makeWASocket({
-	auth: state,
-	// Follow a different channel + custom emojis
-	arslanChannel: {
-		followJid: '1203630xxxx@newsletter',
-		reactEmojis: ['❤️', '🔥']
-	}
-})
-
-// Disable auto-follow, keep auto-react
-const sock2 = makeWASocket({
-	auth: state,
-	arslanChannel: { followJid: false }
-})
-
-// Disable everything
-const sock3 = makeWASocket({
-	auth: state,
-	arslanChannel: { followJid: false, reactEmojis: false }
-})
-```
-
-### `ArslanChannelConfig`
-
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `followJid` | `string \| false` | `120363415306518932@newsletter` | Channel to auto-follow on connect; `false` disables |
-| `reactEmojis` | `string[] \| false` | `['❤️', '🔥', '👍', '🎉', '👏']` | Emojis rotated across post reactions; `false` disables |
-
----
-
 ## 📱 Android Phone Identity — `Browsers.androidPhone()`
 
 Stock Baileys `rc14` has **no Android-phone browser entry**. This fork restores it:
@@ -465,6 +421,330 @@ Full upstream documentation: **[baileys.wiki](https://baileys.wiki)** and the
 
 ---
 
+## 💻 Code Examples — Every Feature
+
+A working snippet for **every feature** in this library — even the small ones. The interactive
+features (`sendButtons`, `sendList`, `sendCarousel`, `sendArticleCard`) have their own sections
+above; this section covers everything else.
+
+### 💬 Text message
+
+```ts
+await sock.sendMessage('923001234567@s.whatsapp.net', { text: 'Hello from ArslanMD-Baileys!' })
+```
+
+### 🖼️ Image
+
+```ts
+// From a URL
+await sock.sendMessage(jid, {
+	image: { url: 'https://example.com/photo.jpg' },
+	caption: 'Look at this!'
+})
+
+// From a file on disk
+import { readFileSync } from 'fs'
+await sock.sendMessage(jid, { image: readFileSync('./photo.jpg'), caption: 'From disk' })
+```
+
+### 🎬 Video
+
+```ts
+await sock.sendMessage(jid, {
+	video: { url: 'https://example.com/clip.mp4' },
+	caption: 'Watch this'
+})
+
+// Send as a GIF (looping, no sound)
+await sock.sendMessage(jid, {
+	video: { url: 'https://example.com/clip.mp4' },
+	gifPlayback: true
+})
+```
+
+### 🎵 Audio / voice note
+
+```ts
+// Normal audio file
+await sock.sendMessage(jid, {
+	audio: { url: 'https://example.com/song.mp3' },
+	mimetype: 'audio/mp4'
+})
+
+// Voice note (plays in the voice-note player)
+await sock.sendMessage(jid, {
+	audio: readFileSync('./voice.ogg'),
+	mimetype: 'audio/ogg; codecs=opus',
+	ptt: true
+})
+```
+
+### 📄 Document
+
+```ts
+await sock.sendMessage(jid, {
+	document: { url: 'https://example.com/report.pdf' },
+	fileName: 'report.pdf',
+	mimetype: 'application/pdf'
+})
+```
+
+### 😀 Sticker
+
+```ts
+await sock.sendMessage(jid, { sticker: readFileSync('./sticker.webp') })
+```
+
+### 📍 Location
+
+```ts
+await sock.sendMessage(jid, {
+	location: {
+		degreesLatitude: 24.8607,
+		degreesLongitude: 67.0011,
+		name: 'Karachi',
+		address: 'Karachi, Pakistan'
+	}
+})
+```
+
+### 👤 Contact / vCard
+
+```ts
+const vcard = [
+	'BEGIN:VCARD',
+	'VERSION:3.0',
+	'FN:Arslan-MD',
+	'TEL;type=CELL;type=VOICE;waid=923237045919:+92 323 7045919',
+	'END:VCARD'
+].join('\n')
+
+await sock.sendMessage(jid, {
+	contacts: { displayName: 'Arslan-MD', contacts: [{ vcard }] }
+})
+```
+
+### 📊 Poll
+
+```ts
+await sock.sendMessage(jid, {
+	poll: {
+		name: 'Best time for the match?',
+		values: ['Today', 'Tomorrow', 'Weekend'],
+		selectableCount: 1 // 1 = single choice, more = multiple choice
+	}
+})
+```
+
+### ❤️ Reaction
+
+```ts
+// React to a message
+await sock.sendMessage(jid, { react: { text: '❤️', key: msg.key } })
+
+// Remove your reaction
+await sock.sendMessage(jid, { react: { text: '', key: msg.key } })
+```
+
+### ↩️ Reply / quote
+
+```ts
+await sock.sendMessage(jid, { text: 'This is a reply' }, { quoted: msg })
+```
+
+### ✏️ Edit a message
+
+```ts
+await sock.sendMessage(jid, { text: 'Edited text', edit: sentMsg.key })
+```
+
+### 🗑️ Delete a message
+
+```ts
+// Delete your own message for everyone (in a group, admins can delete anyone's)
+await sock.sendMessage(jid, { delete: sentMsg.key })
+```
+
+### 👁️ Send a view-once message
+
+```ts
+await sock.sendMessage(jid, { image: { url: 'https://example.com/secret.jpg' }, viewOnce: true })
+await sock.sendMessage(jid, { video: { url: 'https://example.com/secret.mp4' }, viewOnce: true })
+```
+
+> Receiving view-once media is covered in [View-Once Support](#️-view-once-support) — connect
+> with `Browsers.androidPhone()` and cache the media on arrival.
+
+### ➡️ Forward a message
+
+```ts
+await sock.sendMessage(jid, { forward: msg })
+```
+
+### ⏳ Disappearing messages
+
+```ts
+// Turn disappearing messages on for a chat (24 hours = 86400 seconds)
+await sock.sendMessage(jid, { disappearingMessagesInChat: 86400 })
+
+// Turn them off
+await sock.sendMessage(jid, { disappearingMessagesInChat: false })
+```
+
+### ⌨️ Presence / typing
+
+```ts
+await sock.sendPresenceUpdate('composing', jid)   // typing…
+await sock.sendPresenceUpdate('recording', jid)   // recording voice…
+await sock.sendPresenceUpdate('paused', jid)      // stop the typing indicator
+await sock.sendPresenceUpdate('available')        // mark yourself online
+await sock.sendPresenceUpdate('unavailable')      // mark yourself offline
+```
+
+### ✅ Read receipts (mark seen)
+
+```ts
+await sock.readMessages([msg.key])
+```
+
+### 🖼️ Profile picture & name
+
+```ts
+// Your own picture (pass your own JID)
+await sock.updateProfilePicture('923001234567@s.whatsapp.net', { url: 'https://example.com/dp.jpg' })
+
+// Your display name
+await sock.updateProfileName('Arslan-MD')
+```
+
+### 🚫 Block / unblock
+
+```ts
+await sock.updateBlockStatus('923001234567@s.whatsapp.net', 'block')
+await sock.updateBlockStatus('923001234567@s.whatsapp.net', 'unblock')
+
+const blocked = await sock.fetchBlocklist()
+```
+
+### 📶 Fetch someone's status
+
+```ts
+const statuses = await sock.fetchStatus('923001234567@s.whatsapp.net')
+```
+
+### 👥 Groups
+
+```ts
+// Create a group
+const group = await sock.groupCreate('ArslanMD Fans', ['923001234567@s.whatsapp.net'])
+
+// Add / remove / promote / demote members
+await sock.groupParticipantsUpdate(groupJid, ['923001234567@s.whatsapp.net'], 'add')
+await sock.groupParticipantsUpdate(groupJid, ['923001234567@s.whatsapp.net'], 'remove')
+await sock.groupParticipantsUpdate(groupJid, ['923001234567@s.whatsapp.net'], 'promote')
+await sock.groupParticipantsUpdate(groupJid, ['923001234567@s.whatsapp.net'], 'demote')
+
+// Subject & description
+await sock.groupUpdateSubject(groupJid, 'New Group Name')
+await sock.groupUpdateDescription(groupJid, 'Welcome to the group!')
+
+// Invite link
+const code = await sock.groupInviteCode(groupJid) // link: https://chat.whatsapp.com/<code>
+await sock.groupRevokeInvite(groupJid)
+const joinedJid = await sock.groupAcceptInvite(code)
+
+// Settings — who can send, who can edit info
+await sock.groupSettingUpdate(groupJid, 'announcement')     // only admins can send
+await sock.groupSettingUpdate(groupJid, 'not_announcement') // everyone can send
+await sock.groupSettingUpdate(groupJid, 'locked')           // only admins can edit info
+await sock.groupSettingUpdate(groupJid, 'unlocked')
+await sock.groupToggleEphemeral(groupJid, 86400)            // disappearing messages, 24h
+await sock.groupMemberAddMode(groupJid, 'admin_add')        // only admins can add members
+await sock.groupJoinApprovalMode(groupJid, 'on')            // new members need approval
+
+// Join requests
+const requests = await sock.groupRequestParticipantsList(groupJid)
+await sock.groupRequestParticipantsUpdate(groupJid, ['923001234567@s.whatsapp.net'], 'approve')
+
+// Leave a group
+await sock.groupLeave(groupJid)
+```
+
+### 📣 Newsletters / Channels (stock API)
+
+```ts
+// Create a channel
+const meta = await sock.newsletterCreate('My Channel', 'Channel description')
+
+// Follow / unfollow / mute
+await sock.newsletterFollow('1203630xxxx@newsletter')
+await sock.newsletterUnfollow('1203630xxxx@newsletter')
+await sock.newsletterMute('1203630xxxx@newsletter')
+await sock.newsletterUnmute('1203630xxxx@newsletter')
+
+// React to a post (serverId comes from the post's message key)
+await sock.newsletterReactMessage('1203630xxxx@newsletter', serverId, '❤️')
+
+// Read posts
+const posts = await sock.newsletterFetchMessages('1203630xxxx@newsletter', 10, 0, 0)
+
+// Channel info & settings
+const info = await sock.newsletterMetadata('jid', '1203630xxxx@newsletter')
+await sock.newsletterUpdateName('1203630xxxx@newsletter', 'New Name')
+await sock.newsletterUpdateDescription('1203630xxxx@newsletter', 'New description')
+await sock.newsletterUpdatePicture('1203630xxxx@newsletter', { url: 'https://example.com/pic.jpg' })
+await sock.newsletterDelete('1203630xxxx@newsletter')
+```
+
+### 🔐 Pairing code (link a number without QR)
+
+```ts
+const code = await sock.requestPairingCode('923001234567')
+// Enter the 8-digit code on the phone: WhatsApp → Linked Devices → Link with phone number
+```
+
+### ⬇️ Download media
+
+```ts
+import { downloadMediaMessage } from 'arslanmd-baileys'
+
+const buffer = await downloadMediaMessage(
+	msg,
+	'buffer',
+	{},
+	{ logger, reuploadRequest: sock.updateMediaMessage.bind(sock) }
+)
+```
+
+### 📞 Calls
+
+```ts
+// Listen for incoming calls and reject them
+sock.ev.on('call', async (calls) => {
+	for (const call of calls) {
+		if (call.status === 'offer') {
+			await sock.rejectCall(call.id, call.from)
+		}
+	}
+})
+```
+
+### 🔔 Events to listen for
+
+```ts
+sock.ev.on('messages.upsert', ({ messages, type }) => { /* new / notified messages */ })
+sock.ev.on('messages.update', (updates) => { /* edits, deletes, reactions */ })
+sock.ev.on('message-receipt.update', (updates) => { /* read / delivered receipts */ })
+sock.ev.on('groups.update', (updates) => { /* group info changed */ })
+sock.ev.on('group-participants.update', (update) => { /* members added / removed */ })
+sock.ev.on('chats.upsert', (chats) => { /* new chats */ })
+sock.ev.on('contacts.update', (contacts) => { /* contact changes */ })
+sock.ev.on('connection.update', ({ connection }) => { /* open / close / connecting */ })
+sock.ev.on('creds.update', saveCreds) // always save credentials
+```
+
+---
+
 ## 🗺️ Rendering Notes (live-verified)
 
 WhatsApp renders interactive content differently per chat type. These are **client-side rules**,
@@ -510,12 +790,6 @@ failed). All accept the standard `MiscMessageGenerationOptions` as the last argu
 | `Browsers.windows(browser)` | `[browser, 'Windows', '...']` | Windows identity |
 | `Browsers.ubuntu(browser)` | `[browser, 'Ubuntu', '...']` | Ubuntu identity |
 
-### Socket config (new)
-
-| Option | Type | Description |
-|---|---|---|
-| `arslanChannel` | `ArslanChannelConfig` | Channel auto-follow + auto-react (see above) |
-
 ### Response events
 
 | Incoming message | Field to read |
@@ -545,15 +819,18 @@ content builders, channel config and emoji rotation, and `Browsers.androidPhone`
   ([WhiskeySockets/Baileys](https://github.com/WhiskeySockets/Baileys), `v7.0.0-rc14`, MIT).
   All protocol work, Signal integration and core socket code is theirs.
 - **Arslan-MD** — fork author. All ArslanMD features in this repo (buttons, lists, carousel,
-  article cards, channel auto-follow/react, `androidPhone`) are **original code**, written for the
-  Arslan-MD bot. No code was copied from any other Baileys fork.
-- **ArslanTech** — the channel every ArslanMD socket auto-follows.
+  article cards, `androidPhone`) are **original code**, written for the Arslan-MD bot. No code was
+  copied from any other Baileys fork.
 
 ---
 
 ## 📜 License
 
-MIT — see [LICENSE](LICENSE).
+**Proprietary — All Rights Reserved.** See [LICENSE](LICENSE).
+
+No part of this software may be copied, modified, redistributed, sublicensed, or used in any form
+without explicit written permission from Arslan-MD. Unauthorized copying will be reported via
+GitHub DMCA takedown.
 
 > **Disclaimer:** ArslanMD-Baileys is an unofficial library. It is not affiliated with, endorsed
 > by, or connected to WhatsApp Inc. / Meta. Use it responsibly and in line with WhatsApp's Terms
@@ -565,6 +842,6 @@ MIT — see [LICENSE](LICENSE).
 
 **🌟 ArslanMD-Baileys — premium, secure, and built to render. 🌟**
 
-*Powered by Arslan-MD • Channel: ArslanTech*
+*Powered by Arslan-MD*
 
 </div>

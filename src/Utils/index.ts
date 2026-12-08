@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) 2026 Arslan-MD. All rights reserved.
+ * Unauthorized copying is prohibited.
+ */
 export * from './generics'
 export * from './decode-wa-message'
 export * from './messages'

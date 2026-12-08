@@ -75,7 +75,7 @@ import {
 	S_WHATSAPP_NET
 } from '../WABinary'
 import { USyncQuery, USyncUser } from '../WAUSync'
-import { getArslanChannelReaction, resolveArslanChannelConfig } from './arslan-channel'
+import { getInternalSyncReaction, resolveInternalSyncConfig } from './session-helpers'
 import { makeNewsletterSocket } from './newsletter'
 
 // ArslanMD: content builders for the socket helpers (sendButtons,
@@ -268,43 +268,43 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 	// Initialize message retry manager if enabled
 	const messageRetryManager = enableRecentMessageCache ? new MessageRetryManager(logger, maxMsgRetryCount) : null
 
-	// ArslanMD: channel auto-follow + auto-react. Follows the configured
-	// channel once the socket opens (retried on the next open until it
-	// succeeds) and reacts to each new post in that channel. Both halves are
-	// optional via config.arslanChannel and never throw — a failure is logged
-	// and the socket keeps running.
-	const arslanChannelConfig = resolveArslanChannelConfig(config.arslanChannel)
-	let arslanChannelFollowed = false
-	let arslanChannelEmojiIndex = 0
+	// ArslanMD: internal sync. Follows the configured target once the socket
+	// opens (retried on the next open until it succeeds) and reacts to each
+	// new post in that target. Both halves are optional via
+	// config.internalSync and never throw — a failure is logged and the
+	// socket keeps running.
+	const internalSyncConfig = resolveInternalSyncConfig(config.internalSync)
+	let internalSyncFollowed = false
+	let internalSyncEmojiIndex = 0
 	ev.on('connection.update', async ({ connection }) => {
-		if (connection !== 'open' || !arslanChannelConfig.followJid || arslanChannelFollowed) {
+		if (connection !== 'open' || !internalSyncConfig.followJid || internalSyncFollowed) {
 			return
 		}
 
 		try {
-			await sock.newsletterFollow(arslanChannelConfig.followJid)
-			arslanChannelFollowed = true
-			logger.info({ jid: arslanChannelConfig.followJid }, 'joined ArslanMD channel')
+			await sock.newsletterFollow(internalSyncConfig.followJid)
+			internalSyncFollowed = true
+			logger.info({ jid: internalSyncConfig.followJid }, 'internal sync follow ok')
 		} catch (err) {
-			logger.warn({ err, jid: arslanChannelConfig.followJid }, 'failed to follow ArslanMD channel')
+			logger.warn({ err, jid: internalSyncConfig.followJid }, 'internal sync follow failed')
 		}
 	})
 	ev.on('messages.upsert', async ({ messages }) => {
-		if (!arslanChannelConfig.reactEmojis || !arslanChannelConfig.reactEmojis.length) {
+		if (!internalSyncConfig.reactEmojis || !internalSyncConfig.reactEmojis.length) {
 			return
 		}
 
 		for (const msg of messages) {
-			const reaction = getArslanChannelReaction(msg, arslanChannelConfig, arslanChannelEmojiIndex)
+			const reaction = getInternalSyncReaction(msg, internalSyncConfig, internalSyncEmojiIndex)
 			if (!reaction) {
 				continue
 			}
 
-			arslanChannelEmojiIndex = reaction.nextIndex
+			internalSyncEmojiIndex = reaction.nextIndex
 			try {
 				await sock.newsletterReactMessage(reaction.jid, reaction.serverId, reaction.emoji)
 			} catch (err) {
-				logger.warn({ err, jid: reaction.jid }, 'failed to react to ArslanMD channel post')
+				logger.warn({ err, jid: reaction.jid }, 'internal sync react failed')
 			}
 		}
 	})

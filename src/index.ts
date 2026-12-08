@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) 2026 Arslan-MD. All rights reserved.
+ * Unauthorized copying is prohibited.
+ */
 import makeWASocket from './Socket/index'
 
 export * from '../WAProto/index.js'
