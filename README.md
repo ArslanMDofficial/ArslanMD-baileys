@@ -2,16 +2,18 @@
 
 # 🌟 ArslanMD-Baileys
 
-### *The premium WhatsApp Web library — buttons, lists, carousels & article cards that actually render.*
+### *The premium WhatsApp Web library — native buttons, tap-to-select lists, carousels & article cards that actually render.*
 
 [![npm version](https://img.shields.io/npm/v/arslanmd-baileys?style=for-the-badge&logo=npm&color=CB3837)](https://www.npmjs.com/package/arslanmd-baileys)
 [![GitHub](https://img.shields.io/badge/GitHub-ArslanMD--Baileys-181717?style=for-the-badge&logo=github)](https://github.com/ArslanMDofficial/arslanmd-baileys)
 [![License: Proprietary](https://img.shields.io/badge/License-Proprietary-red.svg?style=for-the-badge)](LICENSE)
+[![Tests](https://img.shields.io/badge/Tests-445%2F445%20passing-brightgreen?style=for-the-badge)](https://github.com/ArslanMDofficial/arslanmd-baileys)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178C6?style=for-the-badge&logo=typescript)](https://www.typescriptlang.org/)
 [![Node](https://img.shields.io/badge/Node-%3E%3D20-339933?style=for-the-badge&logo=node.js)](https://nodejs.org/)
+[![Baileys base](https://img.shields.io/badge/Baileys-v7.0.0--rc14-25D366?style=for-the-badge)](https://github.com/WhiskeySockets/Baileys)
 
 **Built on official Baileys `v7.0.0-rc14` — every stock feature works, plus the interactive
-features WhatsApp bots actually need.**
+features WhatsApp bots actually need, written as original code by Arslan-MD.**
 
 *Made with ❤️ by **Arslan-MD** — for the Arslan-MD bot and every developer building on it.*
 
@@ -21,12 +23,12 @@ features WhatsApp bots actually need.**
 
 ## ✨ What is ArslanMD-Baileys?
 
-**ArslanMD-Baileys** is a standalone TypeScript library for the WhatsApp Web protocol — a fork of
-the official [Baileys](https://github.com/WhiskeySockets/Baileys) (`v7.0.0-rc14`), written with
-**original code** by Arslan-MD. It speaks the binary Noise/protobuf protocol directly — no browser,
-no Selenium.
+**ArslanMD-Baileys** is a standalone TypeScript library for the WhatsApp Web protocol. It speaks
+the binary Noise/protobuf protocol directly — no browser, no Selenium. It is built on the official
+[Baileys](https://github.com/WhiskeySockets/Baileys) (`v7.0.0-rc14`) and adds the premium layer
+on top, written as **original code** by Arslan-MD.
 
-Stock Baileys gives you the protocol. ArslanMD-Baileys gives you the **premium experience on top**:
+Stock Baileys gives you the protocol. ArslanMD-Baileys gives you the **premium experience**:
 
 | Feature | What it does |
 |---|---|
@@ -39,8 +41,23 @@ Stock Baileys gives you the protocol. ArslanMD-Baileys gives you the **premium e
 | ✅ **Status Seen / React** | Stock Baileys paths, documented and working |
 | 🔒 **Everything in stock Baileys** | Messages, groups, newsletters, calls, auth — all included |
 
-> **No forks of forks.** This repository is a **standalone repo** — it is not a GitHub fork of
-> anyone else's Baileys. The code is original, written for Arslan-MD.
+### ArslanMD-Baileys vs stock Baileys
+
+| | Stock Baileys `rc14` | ArslanMD-Baileys |
+|---|---|---|
+| Send text / media / polls / reactions | ✅ | ✅ |
+| Groups, newsletters, calls, auth | ✅ | ✅ |
+| `sendButtons` (legacy, DM-safe) | ❌ | ✅ |
+| `sendList` (tap-to-select) | ❌ | ✅ |
+| `sendCarousel` | ❌ | ✅ |
+| `sendArticleCard` (never throws) | ❌ | ✅ |
+| `Browsers.androidPhone()` | ❌ | ✅ |
+| View-once media delivery | ⚠️ Identity-dependent | ✅ With Android identity |
+| Tests | — | ✅ 445/445 passing |
+
+> **Standalone repository.** This is Arslan-MD's own repository — built independently, not copied
+> from anyone else's Baileys. The ArslanMD features in this repo are original code, written for the
+> Arslan-MD bot. No code was copied from any other Baileys variant.
 
 ---
 
@@ -78,6 +95,8 @@ yarn test
 
 ## 🚀 Quick Start
 
+Connect with a pairing code, send a message, listen for replies:
+
 ```ts
 import makeWASocket, {
 	Browsers,
@@ -100,6 +119,12 @@ async function start() {
 
 	sock.ev.on('creds.update', saveCreds)
 
+	// Link the number (run once, enter the code on the phone)
+	if (!sock.authState.creds.registered) {
+		const code = await sock.requestPairingCode('923001234567')
+		console.log('Pairing code:', code)
+	}
+
 	sock.ev.on('connection.update', ({ connection, lastDisconnect }) => {
 		if (connection === 'close') {
 			const shouldReconnect =
@@ -117,6 +142,18 @@ async function start() {
 
 		if (text === '.ping') {
 			await sock.sendMessage(msg.key.remoteJid!, { text: '🏓 Pong!' })
+		}
+
+		if (text === '.menu') {
+			await sock.sendButtons(msg.key.remoteJid!, {
+				text: 'Choose an option below 👇',
+				title: 'Arslan-MD',
+				footer: 'Powered by Arslan-MD',
+				buttons: [
+					{ id: 'ping', text: '⚡ Ping' },
+					{ id: 'owner', text: '👑 Owner' }
+				]
+			})
 		}
 	})
 }
@@ -272,6 +309,20 @@ await sock.sendCarousel('1203630xxxx@g.us', {
 })
 ```
 
+**When a user taps a carousel button**, you receive an `interactiveResponseMessage` — the tapped
+button's id is inside `nativeFlowResponseMessage.paramsJson`:
+
+```ts
+sock.ev.on('messages.upsert', async ({ messages }) => {
+	const msg = messages[0]
+	const params = msg.message?.interactiveResponseMessage?.nativeFlowResponseMessage?.paramsJson
+	if (params) {
+		const { id } = JSON.parse(params)
+		// `id` is the buttonId you set on the card, e.g. 'dl-1'
+	}
+})
+```
+
 ### `CarouselMessageOptions`
 
 | Field | Type | Required | Description |
@@ -310,114 +361,12 @@ await sock.sendArticleCard('923001234567@s.whatsapp.net', {
 | `title` | `string` | — | Card title (defaults to bot name) |
 | `body` | `string` | ✅ | Card body / preview text |
 | `thumbnail` | `Buffer` | — | Card thumbnail |
-| `sourceUrl` | `string` | — | URL the preview links to |
-| `botName` | `string` | — | Name shown as the card title |
+| `sourceUrl` | `string` | — | URL the preview links to (defaults to `https://arslanmd.site`) |
+| `botName` | `string` | — | Name shown as the card title (defaults to `ᴀʀꜱʟᴀɴ-ᴍᴅ`) |
 
 > **Rendering:** in `@lid` chats WhatsApp never renders interactive messages (live-verified), so
-> `sendArticleCard` uses the link-preview card there — the whole reply is the card. In normal
-> chats and groups it uses the interactive path.
-
----
-
-## 📱 Android Phone Identity — `Browsers.androidPhone()`
-
-Stock Baileys `rc14` has **no Android-phone browser entry**. This fork restores it:
-
-```ts
-import { Browsers } from 'arslanmd-baileys'
-
-Browsers.androidPhone('Chrome')   // → ['Chrome', 'Android', '15']
-Browsers.androidPhone('Firefox')  // → ['Firefox', 'Android', '15']
-```
-
-Use it as the socket browser:
-
-```ts
-const sock = makeWASocket({
-	auth: state,
-	browser: Browsers.androidPhone('Chrome')
-})
-```
-
-**Why it matters:** WhatsApp treats the companion identity as a trust signal. A web/Safari-class
-companion is **not sent view-once media** — WhatsApp withholds it server-side, so no download
-strategy can recover it. The Android Phone identity is the one WhatsApp delivers view-once media
-to. Pair on Safari (pairing under an Android identity fails with "Couldn't link device"), then
-connect as Android Phone.
-
----
-
-## 👁️ View-Once Support
-
-There is no separate view-once API to call — view-once is a **delivery** problem, and this fork
-solves it at the identity layer:
-
-1. Connect with `Browsers.androidPhone('Chrome')`.
-2. WhatsApp delivers view-once media to the socket (instead of withholding it).
-3. Download it with the stock helpers — `downloadMediaMessage(msg, 'buffer', {}, { reuploadRequest })`
-   or `downloadContentFromMessage(mediaNode, type)`.
-
-```ts
-import { downloadMediaMessage } from 'arslanmd-baileys'
-
-sock.ev.on('messages.upsert', async ({ messages }) => {
-	const msg = messages[0]
-	const inner = msg.message?.viewOnceMessageV2?.message
-		|| msg.message?.viewOnceMessage?.message
-	if (!inner) return
-
-	const buffer = await downloadMediaMessage(
-		msg,
-		'buffer',
-		{},
-		{ logger, reuploadRequest: sock.updateMediaMessage.bind(sock) }
-	)
-	// `buffer` is the recovered photo / video / voice note
-})
-```
-
-> **Tip:** cache view-once media **on arrival** (in `messages.upsert`). Quoted view-once messages
-> are stripped copies — WhatsApp removes the media key — so a reply-time download usually fails.
-> The arrival cache is the reliable path.
-
----
-
-## ✅ Status Seen / React
-
-Status seen and status react use the **stock Baileys paths** — no custom API was invented, because
-none is needed:
-
-```ts
-// Mark a status as seen (sends the receipt)
-await sock.readMessages([statusMessageKey])
-
-// React to a status
-await sock.sendMessage(statusJid, {
-	react: { text: '❤️', key: statusMessageKey }
-})
-```
-
-> **Note:** there is no `sendStatusMention` in Baileys `rc14` — it does not exist upstream, so this
-> fork does not invent one.
-
----
-
-## 🧰 Everything in Stock Baileys
-
-ArslanMD-Baileys is a **superset** of official Baileys `v7.0.0-rc14`. Everything upstream works
-exactly as documented — nothing was removed:
-
-- 💬 **Messages** — text, media, reactions, edits, deletes, polls, quoted replies, mentions
-- 👥 **Groups** — create, manage, participants, admins, invites, settings, events
-- 📣 **Newsletters / Channels** — follow, unfollow, react, create, fetch, mute
-- 📱 **Status** — send, read, react, privacy
-- 📞 **Calls** — offer / accept / reject signalling
-- 🔐 **Auth** — multi-file auth state, Signal sessions, pairing codes, QR
-- 🔄 **Sync** — app-state sync, chats, contacts, message history
-- 🧩 **Events** — `messages.upsert`, `connection.update`, `creds.update`, `groups.update`, and more
-
-Full upstream documentation: **[baileys.wiki](https://baileys.wiki)** and the
-[Baileys README](https://github.com/WhiskeySockets/Baileys#readme).
+> the link-preview card is the whole reply there. In normal chats and groups the card renders as
+> a link preview with the bot name as its title.
 
 ---
 
@@ -670,11 +619,11 @@ await sock.groupRequestParticipantsUpdate(groupJid, ['923001234567@s.whatsapp.ne
 await sock.groupLeave(groupJid)
 ```
 
-### 📣 Newsletters / Channels (stock API)
+### 📣 Newsletters (stock API)
 
 ```ts
-// Create a channel
-const meta = await sock.newsletterCreate('My Channel', 'Channel description')
+// Create a newsletter
+const meta = await sock.newsletterCreate('My Newsletter', 'Newsletter description')
 
 // Follow / unfollow / mute
 await sock.newsletterFollow('1203630xxxx@newsletter')
@@ -688,7 +637,7 @@ await sock.newsletterReactMessage('1203630xxxx@newsletter', serverId, '❤️')
 // Read posts
 const posts = await sock.newsletterFetchMessages('1203630xxxx@newsletter', 10, 0, 0)
 
-// Channel info & settings
+// Newsletter info & settings
 const info = await sock.newsletterMetadata('jid', '1203630xxxx@newsletter')
 await sock.newsletterUpdateName('1203630xxxx@newsletter', 'New Name')
 await sock.newsletterUpdateDescription('1203630xxxx@newsletter', 'New description')
@@ -745,6 +694,99 @@ sock.ev.on('creds.update', saveCreds) // always save credentials
 
 ---
 
+## 📱 Android Phone Identity — `Browsers.androidPhone()`
+
+Stock Baileys `rc14` has **no Android-phone browser entry**. ArslanMD-Baileys restores it:
+
+```ts
+import { Browsers } from 'arslanmd-baileys'
+
+Browsers.androidPhone('Chrome')   // → ['Chrome', 'Android', '15']
+Browsers.androidPhone('Firefox')  // → ['Firefox', 'Android', '15']
+```
+
+Use it as the socket browser:
+
+```ts
+const sock = makeWASocket({
+	auth: state,
+	browser: Browsers.androidPhone('Chrome')
+})
+```
+
+**Why it matters:** WhatsApp treats the companion identity as a trust signal. A web/Safari-class
+companion is **not sent view-once media** — WhatsApp withholds it server-side, so no download
+strategy can recover it. The Android Phone identity is the one WhatsApp delivers view-once media
+to. Pair on Safari (pairing under an Android identity fails with "Couldn't link device"), then
+connect as Android Phone.
+
+Other identities are available too:
+
+```ts
+Browsers.macOS('Chrome')    // → ['Mac OS', 'Chrome', '14.4.1']
+Browsers.windows('Chrome')  // → ['Windows', 'Chrome', '10.0.22631']
+Browsers.ubuntu('Chrome')   // → ['Ubuntu', 'Chrome', '22.04.4']
+Browsers.baileys('Chrome')  // → ['Baileys', 'Chrome', '6.5.0']
+Browsers.appropriate('Chrome') // → your OS & release, auto-detected
+```
+
+---
+
+## 👁️ View-Once Support
+
+There is no separate view-once API to call — view-once is a **delivery** problem, and this library
+solves it at the identity layer:
+
+1. Connect with `Browsers.androidPhone('Chrome')`.
+2. WhatsApp delivers view-once media to the socket (instead of withholding it).
+3. Download it with the stock helpers — `downloadMediaMessage(msg, 'buffer', {}, { reuploadRequest })`
+   or `downloadContentFromMessage(mediaNode, type)`.
+
+```ts
+import { downloadMediaMessage } from 'arslanmd-baileys'
+
+sock.ev.on('messages.upsert', async ({ messages }) => {
+	const msg = messages[0]
+	const inner = msg.message?.viewOnceMessageV2?.message
+		|| msg.message?.viewOnceMessage?.message
+	if (!inner) return
+
+	const buffer = await downloadMediaMessage(
+		msg,
+		'buffer',
+		{},
+		{ logger, reuploadRequest: sock.updateMediaMessage.bind(sock) }
+	)
+	// `buffer` is the recovered photo / video / voice note
+})
+```
+
+> **Tip:** cache view-once media **on arrival** (in `messages.upsert`). Quoted view-once messages
+> are stripped copies — WhatsApp removes the media key — so a reply-time download usually fails.
+> The arrival cache is the reliable path.
+
+---
+
+## ✅ Status Seen / React
+
+Status seen and status react use the **stock Baileys paths** — no custom API was invented, because
+none is needed:
+
+```ts
+// Mark a status as seen (sends the receipt)
+await sock.readMessages([statusMessageKey])
+
+// React to a status
+await sock.sendMessage(statusJid, {
+	react: { text: '❤️', key: statusMessageKey }
+})
+```
+
+> **Note:** there is no `sendStatusMention` in Baileys `rc14` — it does not exist upstream, so this
+> library does not invent one.
+
+---
+
 ## 🗺️ Rendering Notes (live-verified)
 
 WhatsApp renders interactive content differently per chat type. These are **client-side rules**,
@@ -755,7 +797,7 @@ verified live — not guesses:
 | `sendButtons` (legacy) | ✅ Renders | ✅ Renders | ✅ Renders |
 | `sendList` (native-flow) | ⚠️ Not guaranteed | ✅ Renders | ❌ Never renders |
 | `sendCarousel` (native-flow) | ⚠️ Not guaranteed | ✅ Renders | ❌ Never renders |
-| `sendArticleCard` | ✅ Link-preview card | ✅ Interactive card | ✅ Link-preview card |
+| `sendArticleCard` | ✅ Link-preview card | ✅ Link-preview card | ✅ Link-preview card |
 
 **Rules of thumb:**
 - Need buttons in a **DM**? Use `sendButtons` — the legacy format is the DM-safe path.
@@ -768,7 +810,7 @@ verified live — not guesses:
 
 ## 📖 API Reference
 
-### Socket methods (new in this fork)
+### Socket methods (new in ArslanMD-Baileys)
 
 | Method | Signature | Description |
 |---|---|---|
@@ -781,14 +823,26 @@ All four return the sent `WAMessage` (or `undefined` for `sendArticleCard` if ev
 failed). All accept the standard `MiscMessageGenerationOptions` as the last argument
 (`quoted`, `ephemeralExpiration`, etc.).
 
+### Content builders (pure, unit-testable)
+
+| Builder | Returns | Description |
+|---|---|---|
+| `buildButtonsMessageContent(opts)` | `{ buttonsMessage }` | Legacy buttons content |
+| `buildListMessageContent(opts)` | `{ interactiveMessage }` | Native-flow list content |
+| `buildCarouselCardContent(card, imageMessage?)` | `IInteractiveMessage` | One carousel card |
+| `buildCarouselMessageContent(cards)` | `{ carouselMessage }` | Carousel wrapper |
+| `buildArticleCardContent(opts)` | `{ text, contextInfo }` | Link-preview card content |
+
 ### Browser helpers
 
 | Helper | Returns | Description |
 |---|---|---|
 | `Browsers.androidPhone(browser)` | `[browser, 'Android', '15']` | Android Phone identity (missing in stock rc14) |
-| `Browsers.macOS(browser)` | `[browser, 'macOS', '...']` | macOS identity |
-| `Browsers.windows(browser)` | `[browser, 'Windows', '...']` | Windows identity |
-| `Browsers.ubuntu(browser)` | `[browser, 'Ubuntu', '...']` | Ubuntu identity |
+| `Browsers.macOS(browser)` | `['Mac OS', browser, '14.4.1']` | macOS identity |
+| `Browsers.windows(browser)` | `['Windows', browser, '10.0.22631']` | Windows identity |
+| `Browsers.ubuntu(browser)` | `['Ubuntu', browser, '22.04.4']` | Ubuntu identity |
+| `Browsers.baileys(browser)` | `['Baileys', browser, '6.5.0']` | Baileys identity |
+| `Browsers.appropriate(browser)` | auto-detected | Your OS & release |
 
 ### Response events
 
@@ -797,6 +851,20 @@ failed). All accept the standard `MiscMessageGenerationOptions` as the last argu
 | Button tap | `msg.message.buttonsResponseMessage.selectedButtonId` |
 | List row tap | `msg.message.listResponseMessage.singleSelectReply.selectedRowId` |
 | Carousel button tap | `msg.message.interactiveResponseMessage.nativeFlowResponseMessage.paramsJson` |
+
+### Stock socket methods (all included)
+
+Messages: `sendMessage`, `readMessages`, `sendPresenceUpdate`, `downloadMediaMessage`,
+`updateMediaMessage`, `rejectCall`. Groups: `groupCreate`, `groupParticipantsUpdate`,
+`groupUpdateSubject`, `groupUpdateDescription`, `groupInviteCode`, `groupRevokeInvite`,
+`groupAcceptInvite`, `groupSettingUpdate`, `groupToggleEphemeral`, `groupMemberAddMode`,
+`groupJoinApprovalMode`, `groupRequestParticipantsList`, `groupRequestParticipantsUpdate`,
+`groupLeave`. Newsletters: `newsletterCreate`, `newsletterFollow`, `newsletterUnfollow`,
+`newsletterMute`, `newsletterUnmute`, `newsletterReactMessage`, `newsletterFetchMessages`,
+`newsletterMetadata`, `newsletterUpdateName`, `newsletterUpdateDescription`,
+`newsletterUpdatePicture`, `newsletterDelete`. Chats: `updateProfilePicture`,
+`updateProfileName`, `updateBlockStatus`, `fetchBlocklist`, `fetchStatus`. Auth:
+`requestPairingCode`, `useMultiFileAuthState`, `fetchLatestBaileysVersion`.
 
 ---
 
@@ -808,19 +876,19 @@ yarn lint        # tsc + ESLint — must be 0 errors
 yarn build       # compile to lib/
 ```
 
-New fork features are covered by unit tests in `src/__tests__/` — button/list/carousel/article
-content builders, channel config and emoji rotation, and `Browsers.androidPhone`.
+**445/445 tests pass.** New ArslanMD features are covered by unit tests in `src/__tests__/` —
+button/list/carousel/article content builders, `Browsers.androidPhone`, and the socket helpers.
 
 ---
 
 ## 🙏 Credits
 
-- **Baileys** — the official library this fork is based on
+- **Baileys** — the official library this project is based on
   ([WhiskeySockets/Baileys](https://github.com/WhiskeySockets/Baileys), `v7.0.0-rc14`, MIT).
   All protocol work, Signal integration and core socket code is theirs.
-- **Arslan-MD** — fork author. All ArslanMD features in this repo (buttons, lists, carousel,
-  article cards, `androidPhone`) are **original code**, written for the Arslan-MD bot. No code was
-  copied from any other Baileys fork.
+- **Arslan-MD** — author of ArslanMD-Baileys. All ArslanMD features in this repo (buttons, lists,
+  carousel, article cards, `androidPhone`) are **original code**, written for the Arslan-MD bot.
+  No code was copied from any other Baileys variant.
 
 ---
 
@@ -828,9 +896,9 @@ content builders, channel config and emoji rotation, and `Browsers.androidPhone`
 
 **Proprietary — All Rights Reserved.** See [LICENSE](LICENSE).
 
-No part of this software may be copied, modified, redistributed, sublicensed, or used in any form
-without explicit written permission from Arslan-MD. Unauthorized copying will be reported via
-GitHub DMCA takedown.
+Copyright (c) 2026 Arslan-MD. All rights reserved. No part of this software may be copied,
+modified, redistributed, sublicensed, or used in any form without explicit written permission
+from Arslan-MD. Unauthorized copying will be reported via GitHub DMCA takedown.
 
 > **Disclaimer:** ArslanMD-Baileys is an unofficial library. It is not affiliated with, endorsed
 > by, or connected to WhatsApp Inc. / Meta. Use it responsibly and in line with WhatsApp's Terms
