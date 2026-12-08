@@ -81,6 +81,13 @@ describe('call audio encoding (standard-Opus TOC routing)', () => {
 		expect(args).toContain('constrained')
 		expect(args).not.toContain('16000')
 		expect(args).not.toContain('voip')
+		// 24 kbit/s was audible but unclear live; 64 kbit/s + high-pass /
+		// loudnorm keeps TOC 0xfb (verified across content types).
+		expect(args).toContain('64k')
+		expect(args).not.toContain('24k')
+		const afIdx = args.indexOf('-af')
+		expect(args[afIdx + 1]).toContain('highpass')
+		expect(args[afIdx + 1]).toContain('loudnorm')
 		const frameIdx = args.indexOf('-frame_duration')
 		expect(args[frameIdx + 1]).toBe('60')
 	})

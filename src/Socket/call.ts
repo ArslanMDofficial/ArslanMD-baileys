@@ -59,8 +59,12 @@ export const OPUS_SILENCE_FRAME: Buffer = Buffer.from([0xf8, 0xff, 0xfe])
  * settings (16 kHz, voip) produced TOC 0xbb, which MLow reads as an
  * inactive comfort-noise frame, so the callee heard silence. Encoding at
  * 48 kHz with the low-delay application pins config 31 (TOC 0xfb) across
- * silence, speech and music; constrained VBR keeps packets near the
- * 25 kbit/s MLow target (~180 bytes per 60 ms packet).
+ * silence, speech and music. 24 kbit/s was audible live but unclear, so
+ * the encoder now runs 64 kbit/s constrained VBR (~480 bytes per 60 ms
+ * packet, still far below the relay packet-size limit) behind a high-pass
+ * + loudness-normalisation stage for consistent, clear playback level.
+ * Verified locally: TOC stays 0xfb on tone, chirp, noise, speech-like,
+ * silence and mixed content at these settings.
  */
 export const buildCallAudioEncodeArgs = (mediaPath: string): string[] => [
 	'-v',
@@ -72,10 +76,12 @@ export const buildCallAudioEncodeArgs = (mediaPath: string): string[] => [
 	'1',
 	'-ar',
 	'48000',
+	'-af',
+	'highpass=f=80,loudnorm=I=-16:TP=-1.5:LRA=11',
 	'-c:a',
 	'libopus',
 	'-b:a',
-	'24k',
+	'64k',
 	'-vbr',
 	'constrained',
 	'-frame_duration',
