@@ -387,8 +387,11 @@ export type RelayEndpoint = {
 	ip: string
 	port: number
 	relayName?: string
+	relayId?: number
 	tokenId?: string
 	authTokenId?: string
+	isFna?: boolean
+	protocol?: number
 	ipv6: boolean
 	/** Endpoint-specific relay token selected by token_id. Never logged. */
 	token?: Buffer
@@ -400,8 +403,10 @@ export type RelayInfo = {
 	participant?: string
 	token?: Buffer
 	authToken?: Buffer
-	/** Relay key as text: used as ICE password and STUN HMAC key. Never logged. */
+	/** Relay key as text: STUN HMAC key (pre-decode ASCII). Never logged. */
 	keyText?: string
+	/** Decoded relay key bytes; ICE pwd is base64 of these. Never logged. */
+	keyBytes?: Buffer
 	hbhKey?: Buffer
 	endpoints: RelayEndpoint[]
 	relayNames: string[]
@@ -434,11 +439,62 @@ const collectNodesDeep = (node: BinaryNode | undefined, tags: string[], out: Bin
 	return out
 }
 
+/**
+ * Sanitized one-line structure of a binary node tree for diagnostics:
+ * tag names, attribute NAMES and content lengths only. Attribute values and
+ * content bytes are never included (relay tokens/keys must not reach logs).
+ */
+export const describeBinaryNodeSanitized = (node: BinaryNode | undefined, maxNodes = 120): string => {
+	if (!node) return '<none>'
+	let budget = maxNodes
+	const walk = (n: BinaryNode, depth: number): string => {
+		if (budget-- <= 0) return '...'
+		const attrNames = Object.keys(n.attrs ?? {})
+		const head = attrNames.length ? `${n.tag}[${attrNames.join(',')}]` : n.tag
+		if (Array.isArray(n.content)) {
+			if (!n.content.length) return head
+			if (depth >= 6) return `${head}(${n.content.length} children)`
+			return `${head}(${n.content.map(child => walk(child, depth + 1)).join(' ')})`
+		}
+		const len = Buffer.isBuffer(n.content) || n.content instanceof Uint8Array
+			? n.content.length
+			: typeof n.content === 'string'
+				? n.content.length
+				: 0
+		return len ? `${head}{${len}}` : head
+	}
+	return walk(node, 0)
+}
+
+/** Decode relay material that may arrive as base64 ASCII text. */
+const decodeRelayMaterial = (node: BinaryNode | undefined): Buffer | undefined => {
+	if (!node) return undefined
+	if (typeof node.content === 'string') {
+		const text = node.content.trim()
+		if (!text) return undefined
+		if (/^[A-Za-z0-9+/]+={0,2}$/.test(text) && text.length % 4 !== 1) {
+			const decoded = Buffer.from(text, 'base64')
+			// Only treat as base64 when it round-trips (padding aside); plain
+			// words that happen to use the alphabet stay verbatim.
+			if (decoded.length && decoded.toString('base64').replace(/=+$/, '') === text.replace(/=+$/, '')) {
+				return decoded
+			}
+		}
+		return Buffer.from(text, 'utf8')
+	}
+	return nodeContentBuffer(node)
+}
+
+const AUTH_TOKEN_TAGS = ['auth_token', 'auth-token', 'authtoken']
+
 export const parseRelayEndpoint = (content: Buffer, attrs: Record<string, string> = {}): RelayEndpoint | undefined => {
 	const base = {
 		relayName: attrs['relay_name'] || attrs['relay-name'] || attrs['name'],
+		relayId: attrs['relay_id'] !== undefined ? Number(attrs['relay_id']) : undefined,
 		tokenId: attrs['token_id'] || attrs['token-id'],
-		authTokenId: attrs['auth_token_id'] || attrs['auth-token-id']
+		authTokenId: attrs['auth_token_id'] || attrs['auth-token-id'],
+		isFna: attrs['is_fna'] === '1' || attrs['is-fna'] === '1',
+		protocol: attrs['protocol'] !== undefined ? Number(attrs['protocol']) : undefined
 	}
 	if (content.length === 6) {
 		return {
@@ -464,15 +520,32 @@ export const parseRelayInfo = (root: BinaryNode | undefined): RelayInfo | undefi
 	const relay = findNodeDeep(root, 'relay')
 	if (!relay) return undefined
 	const childBuf = (tag: string) => nodeContentBuffer(getBinaryNodeChild(relay, tag) ?? findNodeDeep(relay, tag))
-	const keyBuf = childBuf('key')
+	const keyNode = getBinaryNodeChild(relay, 'key') ?? findNodeDeep(relay, 'key')
+	const keyTextRaw = typeof keyNode?.content === 'string'
+		? keyNode.content.trim()
+		: nodeContentBuffer(keyNode)?.toString('utf8').trim()
+	const keyBytes = decodeRelayMaterial(keyNode)
+	// Token/auth tables may sit directly under <relay> or nested in a
+	// wrapper; collect deep. Slot id may be in id/token_id/auth_token_id.
 	const tokenTable = new Map<string, Buffer>()
 	const authTokenTable = new Map<string, Buffer>()
-	for (const node of getAllBinaryNodeChildren(relay)) {
-		const content = nodeContentBuffer(node)
-		if (!content?.length) continue
-		if (node.tag === 'token') tokenTable.set(node.attrs['id'] ?? String(tokenTable.size), content)
-		if (node.tag === 'auth_token' || node.tag === 'auth-token') {
-			authTokenTable.set(node.attrs['id'] ?? String(authTokenTable.size), content)
+	const slotOf = (node: BinaryNode, table: Map<string, Buffer>) =>
+		node.attrs['id'] ?? node.attrs['token_id'] ?? node.attrs['auth_token_id'] ?? String(table.size)
+	for (const node of collectNodesDeep(relay, ['token'])) {
+		const content = decodeRelayMaterial(node)
+		if (content?.length) tokenTable.set(slotOf(node, tokenTable), content)
+	}
+	for (const node of collectNodesDeep(relay, AUTH_TOKEN_TAGS)) {
+		const content = decodeRelayMaterial(node)
+		if (content?.length) authTokenTable.set(slotOf(node, authTokenTable), content)
+	}
+	// Some acks carry auth material as <auth id="N"> instead of <auth_token>.
+	if (!authTokenTable.size) {
+		for (const node of collectNodesDeep(relay, ['auth'])) {
+			const content = decodeRelayMaterial(node)
+			if (content?.length && (node.attrs['id'] !== undefined || node.attrs['auth_token_id'] !== undefined)) {
+				authTokenTable.set(slotOf(node, authTokenTable), content)
+			}
 		}
 	}
 	const endpoints: RelayEndpoint[] = []
@@ -491,9 +564,10 @@ export const parseRelayInfo = (root: BinaryNode | undefined): RelayInfo | undefi
 	const relayNames = Array.from(new Set(endpoints.map(e => e.relayName).filter((n): n is string => !!n)))
 	return {
 		participant: participantNode?.attrs['jid'] || relay.attrs['participant'],
-		token: childBuf('token'),
-		authToken: childBuf('auth_token') ?? childBuf('auth-token'),
-		keyText: keyBuf ? keyBuf.toString('utf8').trim() : undefined,
+		token: tokenTable.values().next().value,
+		authToken: authTokenTable.values().next().value,
+		keyText: keyTextRaw || undefined,
+		keyBytes,
 		hbhKey: childBuf('hbh_key') ?? childBuf('hbh-key'),
 		endpoints,
 		relayNames,
@@ -974,7 +1048,8 @@ class CallSession extends EventEmitter implements CallHandle {
 			ackClass: ack.attrs['class'],
 			ackType: ack.attrs['type'],
 			ackError: ack.attrs['error'],
-			childTags: getAllBinaryNodeChildren(ack).map(child => child.tag)
+			childTags: getAllBinaryNodeChildren(ack).map(child => child.tag),
+			ackStructure: describeBinaryNodeSanitized(ack)
 		})
 		if (ack.attrs['error'] && ack.attrs['error'] !== '0') {
 			throw new Boom(`call offer rejected by server (ack error=${ack.attrs['error']})`, { statusCode: 502 })
@@ -993,7 +1068,10 @@ class CallSession extends EventEmitter implements CallHandle {
 				hasKey: !!relay.keyText,
 				keyLength: relay.keyText?.length ?? 0,
 				endpointPorts: relay.endpoints.map(endpoint => endpoint.port),
-				endpointIpv6: relay.endpoints.map(endpoint => endpoint.ipv6)
+				endpointIpv6: relay.endpoints.map(endpoint => endpoint.ipv6),
+				endpointAuthTokenIds: relay.endpoints.map(endpoint => endpoint.authTokenId ?? null),
+				endpointTokenIds: relay.endpoints.map(endpoint => endpoint.tokenId ?? null),
+				endpointIsFna: relay.endpoints.map(endpoint => !!endpoint.isFna)
 			})
 		} else {
 			this.log.warn('offer ack had no <relay>; waiting for transport stanza', { callId: this.callId })
@@ -1188,7 +1266,7 @@ class CallSession extends EventEmitter implements CallHandle {
 	private buildRemoteAnswerSdp(localSdp: string, endpoint: RelayEndpoint, port: number): string {
 		const authToken = endpoint.authToken ?? this.relay?.authToken ?? endpoint.token ?? this.relay?.token ?? Buffer.alloc(0)
 		const ufrag = authToken.toString('base64')
-		const pwd = this.relay?.keyText ?? ''
+		const pwd = this.relay?.keyBytes?.length ? this.relay.keyBytes.toString('base64') : (this.relay?.keyText ?? '')
 		if (pwd.length < 22) {
 			this.log.warn('relay key is shorter than the ICE password minimum (22 chars); using it as-is', {
 				callId: this.callId,
@@ -1237,9 +1315,22 @@ class CallSession extends EventEmitter implements CallHandle {
 		if (!this.relay?.endpoints.length) {
 			throw new Boom('call: no relay endpoints in offer ack', { statusCode: 502 })
 		}
+		// Live acks may carry no <auth_token> table at all (observed
+		// 2026-12-08: 10 endpoints, 3 tokens, 0 auth tokens). Per the public
+		// relay spec media must still connect to a chosen endpoint rather
+		// than drop the call; ICE ufrag then falls back to the relay token.
+		const hasAuthToken = !!this.relay.authToken || this.relay.endpoints.some(endpoint => endpoint.authToken)
+		if (!hasAuthToken) {
+			this.log.warn('relay ack has no auth_token; using relay token as ICE ufrag fallback', {
+				callId: this.callId,
+				tokenCount: this.relay.tokenCount,
+				endpoints: this.relay.endpoints.length
+			})
+		}
 		const missingRelayFields = [
-			...(!this.relay.token && !this.relay.endpoints.some(endpoint => endpoint.token) ? ['token'] : []),
-			...(!this.relay.authToken && !this.relay.endpoints.some(endpoint => endpoint.authToken) ? ['auth_token'] : []),
+			...(!this.relay.token && !this.relay.endpoints.some(endpoint => endpoint.token) && !hasAuthToken
+				? ['token/auth_token']
+				: []),
 			...(!this.relay.keyText ? ['key'] : [])
 		]
 		if (missingRelayFields.length) {
@@ -1258,7 +1349,21 @@ class CallSession extends EventEmitter implements CallHandle {
 			)
 		}
 		this.log.info('werift loaded for call transport', { callId: this.callId })
-		const endpoints = [...this.relay.endpoints].sort((a, b) => Number(a.ipv6) - Number(b.ipv6))
+		// Endpoint selection (public relay spec): outbound candidates first
+		// (non-FNA with non-zero auth_token_id), then non-FNA, then the rest;
+		// IPv4 before IPv6 and lower relay_id first within each class.
+		const endpointClass = (endpoint: RelayEndpoint) =>
+			!endpoint.isFna && endpoint.authTokenId !== undefined && endpoint.authTokenId !== '0'
+				? 0
+				: !endpoint.isFna
+					? 1
+					: 2
+		const endpoints = [...this.relay.endpoints].sort(
+			(a, b) =>
+				endpointClass(a) - endpointClass(b) ||
+				Number(a.ipv6) - Number(b.ipv6) ||
+				(a.relayId ?? 0) - (b.relayId ?? 0)
+		)
 		let lastError: Error | undefined
 		for (const endpoint of endpoints) {
 			const ports = endpoint.port === RELAY_FALLBACK_PORT ? [endpoint.port] : [endpoint.port, RELAY_FALLBACK_PORT]
@@ -1371,7 +1476,7 @@ class CallSession extends EventEmitter implements CallHandle {
 				try {
 					this.dc?.send(
 						buildStunAllocate({
-							relayToken: endpoint.token ?? this.relay!.token!,
+							relayToken: endpoint.token ?? this.relay!.token ?? endpoint.authToken ?? this.relay!.authToken!,
 							ssrcs: this.ssrcSlots,
 							connectionId: this.connectionId,
 							integrityKey: Buffer.from(this.relay!.keyText!, 'utf8'),

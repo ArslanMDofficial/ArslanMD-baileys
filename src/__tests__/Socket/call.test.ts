@@ -7,6 +7,7 @@ import {
 	buildCallOfferNode,
 	buildRtcpSdes,
 	buildStreamSubscription,
+	describeBinaryNodeSanitized,
 	buildStunAllocate,
 	deriveSsrc,
 	deriveSrtpKeys,
@@ -210,6 +211,82 @@ describe('relay ack parsing', () => {
 		expect(relay?.authTokenCount).toBe(1)
 		expect(relay?.endpoints[0]?.token?.toString()).toBe('tok-bytes')
 		expect(relay?.endpoints[0]?.authToken?.toString()).toBe('auth-bytes')
+	})
+
+
+	it('parses a live-shaped ack with tokens but no auth_token table', () => {
+		// Observed live 2026-12-08: 10 endpoints, 3 tokens, 0 auth tokens.
+		const ack: BinaryNode = {
+			tag: 'ack',
+			attrs: { class: 'call', type: 'offer' },
+			content: [
+				{
+					tag: 'relay',
+					attrs: { uuid: 'u', self_pid: '0', peer_pid: '1' },
+					content: [
+						{ tag: 'key', attrs: {}, content: Buffer.from('a2V5LWJ5dGVzLTE2Ynl0ZXMh').toString('utf8') },
+						{ tag: 'token', attrs: { id: '0' }, content: Buffer.from([1, 2, 3]) },
+						{ tag: 'token', attrs: { id: '1' }, content: Buffer.from([4, 5, 6]) },
+						{
+							tag: 'te2',
+							attrs: { relay_name: 'lga3c02', relay_id: '0', token_id: '1', auth_token_id: '0', is_fna: '1' },
+							content: Buffer.from([203, 0, 113, 10, 0x0d, 0x96])
+						},
+						{
+							tag: 'te2',
+							attrs: { relay_name: 'bos5c01', relay_id: '1', token_id: '0', auth_token_id: '0' },
+							content: Buffer.from([203, 0, 113, 11, 0x0d, 0x96])
+						}
+					]
+				},
+				{ tag: 'user', attrs: {} },
+				{ tag: 'rte', attrs: {} }
+			]
+		}
+		const relay = parseRelayInfo(ack)
+		expect(relay?.tokenCount).toBe(2)
+		expect(relay?.authTokenCount).toBe(0)
+		expect(relay?.authToken).toBeUndefined()
+		expect(relay?.endpoints).toHaveLength(2)
+		expect(relay?.endpoints[0]).toMatchObject({ isFna: true, authTokenId: '0', relayId: 0 })
+		expect(relay?.endpoints[0]?.token).toEqual(Buffer.from([4, 5, 6]))
+		expect(relay?.keyText).toBe('a2V5LWJ5dGVzLTE2Ynl0ZXMh')
+		expect(relay?.keyBytes?.toString()).toBe('key-bytes-16bytes!')
+	})
+
+	it('finds nested/base64 auth material and sanitizes structure logs', () => {
+		const secret = Buffer.from('super-secret-auth').toString('base64')
+		const ack: BinaryNode = {
+			tag: 'ack',
+			attrs: { class: 'call' },
+			content: [
+				{
+					tag: 'relay',
+					attrs: {},
+					content: [
+						{ tag: 'key', attrs: {}, content: 'a2V5' },
+						{
+							tag: 'tokens',
+							attrs: {},
+							content: [{ tag: 'auth_token', attrs: { id: '2' }, content: secret }]
+						},
+						{
+							tag: 'te2',
+							attrs: { relay_name: 'r1', token_id: '0', auth_token_id: '2' },
+							content: Buffer.from([203, 0, 113, 12, 0x0d, 0x96])
+						}
+					]
+				}
+			]
+		}
+		const relay = parseRelayInfo(ack)
+		expect(relay?.authTokenCount).toBe(1)
+		expect(relay?.endpoints[0]?.authToken?.toString()).toBe('super-secret-auth')
+		const structure = describeBinaryNodeSanitized(ack)
+		expect(structure).toContain('auth_token[id]')
+		expect(structure).toContain('te2[relay_name,token_id,auth_token_id]{6}')
+		expect(structure).not.toContain(secret)
+		expect(structure).not.toContain('super-secret')
 	})
 
 	it('rejects malformed endpoint blobs', () => {

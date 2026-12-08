@@ -104,8 +104,11 @@ export type RelayEndpoint = {
     ip: string;
     port: number;
     relayName?: string;
+    relayId?: number;
     tokenId?: string;
     authTokenId?: string;
+    isFna?: boolean;
+    protocol?: number;
     ipv6: boolean;
     /** Endpoint-specific relay token selected by token_id. Never logged. */
     token?: Buffer;
@@ -116,14 +119,22 @@ export type RelayInfo = {
     participant?: string;
     token?: Buffer;
     authToken?: Buffer;
-    /** Relay key as text: used as ICE password and STUN HMAC key. Never logged. */
+    /** Relay key as text: STUN HMAC key (pre-decode ASCII). Never logged. */
     keyText?: string;
+    /** Decoded relay key bytes; ICE pwd is base64 of these. Never logged. */
+    keyBytes?: Buffer;
     hbhKey?: Buffer;
     endpoints: RelayEndpoint[];
     relayNames: string[];
     tokenCount: number;
     authTokenCount: number;
 };
+/**
+ * Sanitized one-line structure of a binary node tree for diagnostics:
+ * tag names, attribute NAMES and content lengths only. Attribute values and
+ * content bytes are never included (relay tokens/keys must not reach logs).
+ */
+export declare const describeBinaryNodeSanitized: (node: BinaryNode | undefined, maxNodes?: number) => string;
 export declare const parseRelayEndpoint: (content: Buffer, attrs?: Record<string, string>) => RelayEndpoint | undefined;
 /** Parse the `<relay>` node from an offer ack (or a later transport stanza). */
 export declare const parseRelayInfo: (root: BinaryNode | undefined) => RelayInfo | undefined;
