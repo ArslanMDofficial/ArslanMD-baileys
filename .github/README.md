@@ -1,49 +1,915 @@
-<h1><img alt="Baileys logo" src="https://raw.githubusercontent.com/WhiskeySockets/Baileys/refs/heads/master/Media/logo.png" height="75"/></h1>
+<div align="center">
 
+# 🌟 ArslanMD-Baileys
 
-> [!CAUTION]
-> NOTICE OF BREAKING CHANGE.
->
-> As of 7.0.0, multiple breaking changes were introduced into the library.
->
-> Please check out https://whiskey.so/migrate-latest for more information.
+### *The premium WhatsApp Web library — native buttons, tap-to-select lists, carousels & article cards that actually render.*
 
-Baileys is a WebSockets-based TypeScript library for interacting with the WhatsApp Web API.
+[![npm version](https://img.shields.io/npm/v/arslanmd-baileys?style=for-the-badge&logo=npm&color=CB3837)](https://www.npmjs.com/package/arslanmd-baileys)
+[![GitHub](https://img.shields.io/badge/GitHub-ArslanMD--Baileys-181717?style=for-the-badge&logo=github)](https://github.com/ArslanMDofficial/arslanmd-baileys)
+[![License: Proprietary](https://img.shields.io/badge/License-Proprietary-red.svg?style=for-the-badge)](LICENSE)
+[![Tests](https://img.shields.io/badge/Tests-445%2F445%20passing-brightgreen?style=for-the-badge)](https://github.com/ArslanMDofficial/arslanmd-baileys)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178C6?style=for-the-badge&logo=typescript)](https://www.typescriptlang.org/)
+[![Node](https://img.shields.io/badge/Node-%3E%3D20-339933?style=for-the-badge&logo=node.js)](https://nodejs.org/)
+[![Baileys base](https://img.shields.io/badge/Baileys-v7.0.0--rc14-25D366?style=for-the-badge)](https://github.com/WhiskeySockets/Baileys)
 
-Join the WhiskeySockets community via the link: https://whiskey.so/discord
+**Built on official Baileys `v7.0.0-rc14` — every stock feature works, plus the interactive
+features WhatsApp bots actually need, written as original code by Arslan-MD.**
 
-# Usage & Guide
+*Made with ❤️ by **Arslan-MD** — for the Arslan-MD bot and every developer building on it.*
 
-> [!IMPORTANT]
-> The new guide is a work in progress. Expect missing pages/content. [Report missing or incorrect content.](https://github.com/WhiskeySockets/baileys.wiki-site/issues/new)
->
-> **You can still access the old guide here:** [README.md](https://github.com/WhiskeySockets/Baileys/tree/master/README.md), or the [NPM homepage](https://npmjs.com/package/baileys).
+</div>
 
-The new guide is posted at https://baileys.wiki .
+---
 
-# Get Support
+## ✨ What is ArslanMD-Baileys?
 
-If you'd like business to enterprise-level support from Rajeh, the current maintainer of Baileys, you can book a video chat. Book a 1 hour time slot by contacting him on Discord or pre-ordering [here](https://purpshell.dev/book). The earlier you pre-order the better, as his time slots usually fill up very quickly. He offers immense value per hour and will answer all your questions before the time runs out.
+**ArslanMD-Baileys** is a standalone TypeScript library for the WhatsApp Web protocol. It speaks
+the binary Noise/protobuf protocol directly — no browser, no Selenium. It is built on the official
+[Baileys](https://github.com/WhiskeySockets/Baileys) (`v7.0.0-rc14`) and adds the premium layer
+on top, written as **original code** by Arslan-MD.
 
-If you are a business, we encourage you to contribute back to the high development costs of the project and to feed the maintainers who dump tens of hours a week on this. You can do so by booking meetings or sponsoring below. All support, even in bona fide / contribution hours, is welcome by businesses of all sizes. This is not condoning or endorsing businesses to use the library. See the Disclaimer below.
+Stock Baileys gives you the protocol. ArslanMD-Baileys gives you the **premium experience**:
 
-# Sponsor
+| Feature | What it does |
+|---|---|
+| 🔘 **Native Buttons** | Quick-reply buttons that render in **DM and groups** |
+| 👆 **Tap-to-Select Lists** | `single_select` picker — tap a row, get the `id` back |
+| 🎠 **Carousel** | Swipeable interactive cards with image + buttons |
+| 📰 **Article Cards** | Rich link-preview cards that never throw |
+| 📱 **Android Phone Identity** | `Browsers.androidPhone()` — the identity WhatsApp trusts |
+| 👁️ **View-Once Support** | View-once media is delivered to the socket (via Android identity) |
+| ✅ **Status Seen / React** | Stock Baileys paths, documented and working |
+| 🔒 **Everything in stock Baileys** | Messages, groups, newsletters, calls, auth — all included |
 
-If you'd like to financially support this project, you can do so by supporting the current maintainer [here](https://purpshell.dev/sponsor).
+### ArslanMD-Baileys vs stock Baileys
 
-# Disclaimer
-> [!CAUTION]
-> This project is not affiliated, associated, authorized, endorsed by, or in any way officially connected with WhatsApp or any of its subsidiaries or its affiliates.
-> The official WhatsApp website can be found at whatsapp.com. "WhatsApp" as well as related names, marks, emblems and images are registered trademarks of their respective owners.
->
-> The maintainers of Baileys do not in any way condone the use of this application in practices that violate the Terms of Service of WhatsApp. The maintainers of this application call upon the personal responsibility of its users to use this application in a fair way, as it is intended to be used.
-> Use at your own discretion. Do not spam people with this. We discourage any stalkerware, bulk or automated messaging usage.
+| | Stock Baileys `rc14` | ArslanMD-Baileys |
+|---|---|---|
+| Send text / media / polls / reactions | ✅ | ✅ |
+| Groups, newsletters, calls, auth | ✅ | ✅ |
+| `sendButtons` (legacy, DM-safe) | ❌ | ✅ |
+| `sendList` (tap-to-select) | ❌ | ✅ |
+| `sendCarousel` | ❌ | ✅ |
+| `sendArticleCard` (never throws) | ❌ | ✅ |
+| `Browsers.androidPhone()` | ❌ | ✅ |
+| View-once media delivery | ⚠️ Identity-dependent | ✅ With Android identity |
+| Tests | — | ✅ 445/445 passing |
 
-# License
-Copyright (c) 2026 Arslan-MD. All rights reserved.
+> **Standalone repository.** This is Arslan-MD's own repository — built independently, not copied
+> from anyone else's Baileys. The ArslanMD features in this repo are original code, written for the
+> Arslan-MD bot. No code was copied from any other Baileys variant.
 
-This fork is proprietary — see [LICENSE](../LICENSE). No part of this software may be copied,
+---
+
+## 📦 Installation
+
+### From npm
+
+```bash
+npm install arslanmd-baileys
+```
+
+### From GitHub
+
+```bash
+npm install github:ArslanMDofficial/arslanmd-baileys
+```
+
+### Requirements
+
+- **Node.js ≥ 20**
+- **TypeScript 5.x** (if you build from source)
+
+### Build from source
+
+```bash
+git clone https://github.com/ArslanMDofficial/arslanmd-baileys.git
+cd arslanmd-baileys
+corepack enable
+yarn install
+yarn build
+yarn test
+```
+
+---
+
+## 🚀 Quick Start
+
+Connect with a pairing code, send a message, listen for replies:
+
+```ts
+import makeWASocket, {
+	Browsers,
+	DisconnectReason,
+	fetchLatestBaileysVersion,
+	useMultiFileAuthState
+} from 'arslanmd-baileys'
+import { Boom } from '@hapi/boom'
+
+async function start() {
+	const { state, saveCreds } = await useMultiFileAuthState('baileys_auth_info')
+	const { version } = await fetchLatestBaileysVersion()
+
+	const sock = makeWASocket({
+		version,
+		auth: state,
+		// 👇 Android Phone identity — WhatsApp delivers view-once media to it
+		browser: Browsers.androidPhone('Chrome')
+	})
+
+	sock.ev.on('creds.update', saveCreds)
+
+	// Link the number (run once, enter the code on the phone)
+	if (!sock.authState.creds.registered) {
+		const code = await sock.requestPairingCode('923001234567')
+		console.log('Pairing code:', code)
+	}
+
+	sock.ev.on('connection.update', ({ connection, lastDisconnect }) => {
+		if (connection === 'close') {
+			const shouldReconnect =
+				(lastDisconnect?.error as Boom)?.output?.statusCode !== DisconnectReason.loggedOut
+			if (shouldReconnect) start()
+		} else if (connection === 'open') {
+			console.log('✅ Connected to WhatsApp')
+		}
+	})
+
+	sock.ev.on('messages.upsert', async ({ messages }) => {
+		const msg = messages[0]
+		if (!msg.message || msg.key.fromMe) return
+		const text = msg.message.conversation || msg.message.extendedTextMessage?.text || ''
+
+		if (text === '.ping') {
+			await sock.sendMessage(msg.key.remoteJid!, { text: '🏓 Pong!' })
+		}
+
+		if (text === '.menu') {
+			await sock.sendButtons(msg.key.remoteJid!, {
+				text: 'Choose an option below 👇',
+				title: 'Arslan-MD',
+				footer: 'Powered by Arslan-MD',
+				buttons: [
+					{ id: 'ping', text: '⚡ Ping' },
+					{ id: 'owner', text: '👑 Owner' }
+				]
+			})
+		}
+	})
+}
+
+start()
+```
+
+---
+
+## 🔘 Native Buttons — `sendButtons`
+
+Quick-reply buttons using the **legacy `buttonsMessage` format** — the shape WhatsApp renders in
+**DM and groups**. No media? The title, subtitle and thumbnail ride on a location header. Add an
+image, video or document and the header switches to media automatically.
+
+```ts
+await sock.sendButtons('923001234567@s.whatsapp.net', {
+	text: 'Choose an option below 👇',
+	title: 'Arslan-MD',
+	subtitle: 'Premium Bot',
+	footer: 'Powered by Arslan-MD',
+	buttons: [
+		{ id: 'menu', text: '📋 Menu' },
+		{ id: 'ping', text: '⚡ Ping' },
+		{ id: 'owner', text: '👑 Owner' }
+	]
+})
+
+// With an image header
+await sock.sendButtons('1203630xxxx@g.us', {
+	text: 'Pick one:',
+	title: 'Arslan-MD',
+	buttons: [{ id: 'yes', text: '✅ Yes' }, { id: 'no', text: '❌ No' }],
+	image: { url: 'https://example.com/banner.jpg' }
+})
+```
+
+**When a user taps a button**, you receive a `buttonsResponseMessage` with the `selectedButtonId`:
+
+```ts
+sock.ev.on('messages.upsert', async ({ messages }) => {
+	const msg = messages[0]
+	const selected = msg.message?.buttonsResponseMessage?.selectedButtonId
+	if (selected === 'menu') {
+		// ...send the menu
+	}
+})
+```
+
+### `ButtonsMessageOptions`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `text` | `string` | ✅ | Main body text |
+| `title` | `string` | — | Title in the header (no-media messages) |
+| `subtitle` | `string` | — | Address line in the header (no-media messages) |
+| `thumbnail` | `Buffer` | — | Thumbnail in the header (no-media messages) |
+| `footer` | `string` | — | Footer text |
+| `buttons` | `{ id: string; text: string }[]` | ✅ | At least 1 button (max 3 recommended) |
+| `image` | `WAMediaUpload` | — | Header image (switches header to IMAGE) |
+| `video` | `WAMediaUpload` | — | Header video (switches header to VIDEO) |
+| `document` | `WAMediaUpload` | — | Header document (switches header to DOCUMENT) |
+| `contextInfo` | `proto.IContextInfo` | — | Quoted message / mentions / forwarding info |
+
+> **Rendering:** legacy `buttonsMessage` renders in **DM and groups**. This is the DM-safe path —
+> if you need buttons in a 1:1 DM, use `sendButtons`.
+
+---
+
+## 👆 Tap-to-Select List — `sendList`
+
+A tap-to-select picker: one button opens a list of sections and rows. The user taps a row and you
+get its `id` back. Sent as a `single_select` native-flow button inside an `interactiveMessage`.
+
+```ts
+await sock.sendList('1203630xxxx@g.us', {
+	text: 'Pick a category 👇',
+	title: 'Arslan-MD Menu',
+	buttonText: 'Open List',
+	footer: 'Powered by Arslan-MD',
+	sections: [
+		{
+			title: 'Downloads',
+			rows: [
+				{ title: '🎵 Song', description: 'Download audio', id: 'song' },
+				{ title: '🎬 Video', description: 'Download video', id: 'video' }
+			]
+		},
+		{
+			title: 'Tools',
+			rows: [
+				{ title: '🖼️ Sticker', description: 'Make a sticker', id: 'sticker' },
+				{ title: '🔤 Fonts', description: 'Stylish text', id: 'fonts' }
+			]
+		}
+	]
+})
+```
+
+**When a user taps a row**, you receive a `listResponseMessage` with the `singleSelectReply`:
+
+```ts
+sock.ev.on('messages.upsert', async ({ messages }) => {
+	const msg = messages[0]
+	const picked = msg.message?.listResponseMessage?.singleSelectReply?.selectedRowId
+	if (picked === 'song') {
+		// ...handle the song pick
+	}
+})
+```
+
+### `ListMessageOptions`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `text` | `string` | ✅ | Main body text |
+| `title` | `string` | — | Header title |
+| `buttonText` | `string` | ✅ | Text on the picker button |
+| `footer` | `string` | — | Footer text |
+| `sections` | `{ title?: string; rows: { header?: string; title: string; description?: string; id: string }[] }[]` | ✅ | At least 1 section |
+| `contextInfo` | `proto.IContextInfo` | — | Quoted message / mentions / forwarding info |
+
+> **Rendering:** `sendList` uses the native-flow `single_select` button, which WhatsApp renders
+> in **groups**. In plain 1:1 DM, native-flow lists are **not guaranteed to render** — use
+> `sendButtons` for DM. There is no legacy list send path; the code sends the same payload to any
+> JID and lets WhatsApp decide how to render it.
+
+---
+
+## 🎠 Carousel — `sendCarousel`
+
+Swipeable interactive cards — each card has an optional image, title, body, footer and its own
+buttons. Sent as an `interactiveMessage.carouselMessage`.
+
+```ts
+await sock.sendCarousel('1203630xxxx@g.us', {
+	cards: [
+		{
+			image: { url: 'https://example.com/poster-1.jpg' },
+			title: 'Jawan 2',
+			body: 'Action • 2026 • 1080p',
+			footer: 'Tap to download',
+			buttons: [{ buttonId: 'dl-1', buttonText: { displayText: '⬇️ Download' } }]
+		},
+		{
+			image: { url: 'https://example.com/poster-2.jpg' },
+			title: 'Movie Two',
+			body: 'Drama • 2025 • 720p',
+			footer: 'Tap to download',
+			buttons: [{ buttonId: 'dl-2', buttonText: { displayText: '⬇️ Download' } }]
+		}
+	]
+})
+```
+
+**When a user taps a carousel button**, you receive an `interactiveResponseMessage` — the tapped
+button's id is inside `nativeFlowResponseMessage.paramsJson`:
+
+```ts
+sock.ev.on('messages.upsert', async ({ messages }) => {
+	const msg = messages[0]
+	const params = msg.message?.interactiveResponseMessage?.nativeFlowResponseMessage?.paramsJson
+	if (params) {
+		const { id } = JSON.parse(params)
+		// `id` is the buttonId you set on the card, e.g. 'dl-1'
+	}
+})
+```
+
+### `CarouselMessageOptions`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cards` | `CarouselCardOptions[]` | ✅ | At least 1 card |
+| `card.image` | `WAMediaUpload` | — | Card image (uploaded before send) |
+| `card.title` | `string` | — | Card title |
+| `card.body` | `string` | ✅ | Card body text |
+| `card.footer` | `string` | — | Card footer |
+| `card.buttons` | `InteractiveButton[]` | — | Per-card buttons |
+
+> **Rendering:** carousel uses the native-flow interactive path — same rendering rules as
+> `sendList` (groups render it; DM is not guaranteed).
+
+---
+
+## 📰 Article Card — `sendArticleCard`
+
+A rich link-preview card (bot name as the title, up to 120 characters of preview) — the same card
+style bots use for menus, results and announcements. It **never throws**: if the link-preview
+send fails it falls back to plain text, and if that fails it returns `undefined`.
+
+```ts
+await sock.sendArticleCard('923001234567@s.whatsapp.net', {
+	title: 'Arslan-MD',
+	body: 'Welcome to Arslan-MD — the premium WhatsApp bot. Type .menu to see everything.',
+	botName: 'Arslan-MD',
+	sourceUrl: 'https://arslanmd.site'
+})
+```
+
+### `ArticleCardOptions`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `title` | `string` | — | Card title (defaults to bot name) |
+| `body` | `string` | ✅ | Card body / preview text |
+| `thumbnail` | `Buffer` | — | Card thumbnail |
+| `sourceUrl` | `string` | — | URL the preview links to (defaults to `https://arslanmd.site`) |
+| `botName` | `string` | — | Name shown as the card title (defaults to `ᴀʀꜱʟᴀɴ-ᴍᴅ`) |
+
+> **Rendering:** in `@lid` chats WhatsApp never renders interactive messages (live-verified), so
+> the link-preview card is the whole reply there. In normal chats and groups the card renders as
+> a link preview with the bot name as its title.
+
+---
+
+## 💻 Code Examples — Every Feature
+
+A working snippet for **every feature** in this library — even the small ones. The interactive
+features (`sendButtons`, `sendList`, `sendCarousel`, `sendArticleCard`) have their own sections
+above; this section covers everything else.
+
+### 💬 Text message
+
+```ts
+await sock.sendMessage('923001234567@s.whatsapp.net', { text: 'Hello from ArslanMD-Baileys!' })
+```
+
+### 🖼️ Image
+
+```ts
+// From a URL
+await sock.sendMessage(jid, {
+	image: { url: 'https://example.com/photo.jpg' },
+	caption: 'Look at this!'
+})
+
+// From a file on disk
+import { readFileSync } from 'fs'
+await sock.sendMessage(jid, { image: readFileSync('./photo.jpg'), caption: 'From disk' })
+```
+
+### 🎬 Video
+
+```ts
+await sock.sendMessage(jid, {
+	video: { url: 'https://example.com/clip.mp4' },
+	caption: 'Watch this'
+})
+
+// Send as a GIF (looping, no sound)
+await sock.sendMessage(jid, {
+	video: { url: 'https://example.com/clip.mp4' },
+	gifPlayback: true
+})
+```
+
+### 🎵 Audio / voice note
+
+```ts
+// Normal audio file
+await sock.sendMessage(jid, {
+	audio: { url: 'https://example.com/song.mp3' },
+	mimetype: 'audio/mp4'
+})
+
+// Voice note (plays in the voice-note player)
+await sock.sendMessage(jid, {
+	audio: readFileSync('./voice.ogg'),
+	mimetype: 'audio/ogg; codecs=opus',
+	ptt: true
+})
+```
+
+### 📄 Document
+
+```ts
+await sock.sendMessage(jid, {
+	document: { url: 'https://example.com/report.pdf' },
+	fileName: 'report.pdf',
+	mimetype: 'application/pdf'
+})
+```
+
+### 😀 Sticker
+
+```ts
+await sock.sendMessage(jid, { sticker: readFileSync('./sticker.webp') })
+```
+
+### 📍 Location
+
+```ts
+await sock.sendMessage(jid, {
+	location: {
+		degreesLatitude: 24.8607,
+		degreesLongitude: 67.0011,
+		name: 'Karachi',
+		address: 'Karachi, Pakistan'
+	}
+})
+```
+
+### 👤 Contact / vCard
+
+```ts
+const vcard = [
+	'BEGIN:VCARD',
+	'VERSION:3.0',
+	'FN:Arslan-MD',
+	'TEL;type=CELL;type=VOICE;waid=923237045919:+92 323 7045919',
+	'END:VCARD'
+].join('\n')
+
+await sock.sendMessage(jid, {
+	contacts: { displayName: 'Arslan-MD', contacts: [{ vcard }] }
+})
+```
+
+### 📊 Poll
+
+```ts
+await sock.sendMessage(jid, {
+	poll: {
+		name: 'Best time for the match?',
+		values: ['Today', 'Tomorrow', 'Weekend'],
+		selectableCount: 1 // 1 = single choice, more = multiple choice
+	}
+})
+```
+
+### ❤️ Reaction
+
+```ts
+// React to a message
+await sock.sendMessage(jid, { react: { text: '❤️', key: msg.key } })
+
+// Remove your reaction
+await sock.sendMessage(jid, { react: { text: '', key: msg.key } })
+```
+
+### ↩️ Reply / quote
+
+```ts
+await sock.sendMessage(jid, { text: 'This is a reply' }, { quoted: msg })
+```
+
+### ✏️ Edit a message
+
+```ts
+await sock.sendMessage(jid, { text: 'Edited text', edit: sentMsg.key })
+```
+
+### 🗑️ Delete a message
+
+```ts
+// Delete your own message for everyone (in a group, admins can delete anyone's)
+await sock.sendMessage(jid, { delete: sentMsg.key })
+```
+
+### 👁️ Send a view-once message
+
+```ts
+await sock.sendMessage(jid, { image: { url: 'https://example.com/secret.jpg' }, viewOnce: true })
+await sock.sendMessage(jid, { video: { url: 'https://example.com/secret.mp4' }, viewOnce: true })
+```
+
+> Receiving view-once media is covered in [View-Once Support](#️-view-once-support) — connect
+> with `Browsers.androidPhone()` and cache the media on arrival.
+
+### ➡️ Forward a message
+
+```ts
+await sock.sendMessage(jid, { forward: msg })
+```
+
+### ⏳ Disappearing messages
+
+```ts
+// Turn disappearing messages on for a chat (24 hours = 86400 seconds)
+await sock.sendMessage(jid, { disappearingMessagesInChat: 86400 })
+
+// Turn them off
+await sock.sendMessage(jid, { disappearingMessagesInChat: false })
+```
+
+### ⌨️ Presence / typing
+
+```ts
+await sock.sendPresenceUpdate('composing', jid)   // typing…
+await sock.sendPresenceUpdate('recording', jid)   // recording voice…
+await sock.sendPresenceUpdate('paused', jid)      // stop the typing indicator
+await sock.sendPresenceUpdate('available')        // mark yourself online
+await sock.sendPresenceUpdate('unavailable')      // mark yourself offline
+```
+
+### ✅ Read receipts (mark seen)
+
+```ts
+await sock.readMessages([msg.key])
+```
+
+### 🖼️ Profile picture & name
+
+```ts
+// Your own picture (pass your own JID)
+await sock.updateProfilePicture('923001234567@s.whatsapp.net', { url: 'https://example.com/dp.jpg' })
+
+// Your display name
+await sock.updateProfileName('Arslan-MD')
+```
+
+### 🚫 Block / unblock
+
+```ts
+await sock.updateBlockStatus('923001234567@s.whatsapp.net', 'block')
+await sock.updateBlockStatus('923001234567@s.whatsapp.net', 'unblock')
+
+const blocked = await sock.fetchBlocklist()
+```
+
+### 📶 Fetch someone's status
+
+```ts
+const statuses = await sock.fetchStatus('923001234567@s.whatsapp.net')
+```
+
+### 👥 Groups
+
+```ts
+// Create a group
+const group = await sock.groupCreate('ArslanMD Fans', ['923001234567@s.whatsapp.net'])
+
+// Add / remove / promote / demote members
+await sock.groupParticipantsUpdate(groupJid, ['923001234567@s.whatsapp.net'], 'add')
+await sock.groupParticipantsUpdate(groupJid, ['923001234567@s.whatsapp.net'], 'remove')
+await sock.groupParticipantsUpdate(groupJid, ['923001234567@s.whatsapp.net'], 'promote')
+await sock.groupParticipantsUpdate(groupJid, ['923001234567@s.whatsapp.net'], 'demote')
+
+// Subject & description
+await sock.groupUpdateSubject(groupJid, 'New Group Name')
+await sock.groupUpdateDescription(groupJid, 'Welcome to the group!')
+
+// Invite link
+const code = await sock.groupInviteCode(groupJid) // link: https://chat.whatsapp.com/<code>
+await sock.groupRevokeInvite(groupJid)
+const joinedJid = await sock.groupAcceptInvite(code)
+
+// Settings — who can send, who can edit info
+await sock.groupSettingUpdate(groupJid, 'announcement')     // only admins can send
+await sock.groupSettingUpdate(groupJid, 'not_announcement') // everyone can send
+await sock.groupSettingUpdate(groupJid, 'locked')           // only admins can edit info
+await sock.groupSettingUpdate(groupJid, 'unlocked')
+await sock.groupToggleEphemeral(groupJid, 86400)            // disappearing messages, 24h
+await sock.groupMemberAddMode(groupJid, 'admin_add')        // only admins can add members
+await sock.groupJoinApprovalMode(groupJid, 'on')            // new members need approval
+
+// Join requests
+const requests = await sock.groupRequestParticipantsList(groupJid)
+await sock.groupRequestParticipantsUpdate(groupJid, ['923001234567@s.whatsapp.net'], 'approve')
+
+// Leave a group
+await sock.groupLeave(groupJid)
+```
+
+### 📣 Newsletters (stock API)
+
+```ts
+// Create a newsletter
+const meta = await sock.newsletterCreate('My Newsletter', 'Newsletter description')
+
+// Follow / unfollow / mute
+await sock.newsletterFollow('1203630xxxx@newsletter')
+await sock.newsletterUnfollow('1203630xxxx@newsletter')
+await sock.newsletterMute('1203630xxxx@newsletter')
+await sock.newsletterUnmute('1203630xxxx@newsletter')
+
+// React to a post (serverId comes from the post's message key)
+await sock.newsletterReactMessage('1203630xxxx@newsletter', serverId, '❤️')
+
+// Read posts
+const posts = await sock.newsletterFetchMessages('1203630xxxx@newsletter', 10, 0, 0)
+
+// Newsletter info & settings
+const info = await sock.newsletterMetadata('jid', '1203630xxxx@newsletter')
+await sock.newsletterUpdateName('1203630xxxx@newsletter', 'New Name')
+await sock.newsletterUpdateDescription('1203630xxxx@newsletter', 'New description')
+await sock.newsletterUpdatePicture('1203630xxxx@newsletter', { url: 'https://example.com/pic.jpg' })
+await sock.newsletterDelete('1203630xxxx@newsletter')
+```
+
+### 🔐 Pairing code (link a number without QR)
+
+```ts
+const code = await sock.requestPairingCode('923001234567')
+// Enter the 8-digit code on the phone: WhatsApp → Linked Devices → Link with phone number
+```
+
+### ⬇️ Download media
+
+```ts
+import { downloadMediaMessage } from 'arslanmd-baileys'
+
+const buffer = await downloadMediaMessage(
+	msg,
+	'buffer',
+	{},
+	{ logger, reuploadRequest: sock.updateMediaMessage.bind(sock) }
+)
+```
+
+### 📞 Calls
+
+```ts
+// Listen for incoming calls and reject them
+sock.ev.on('call', async (calls) => {
+	for (const call of calls) {
+		if (call.status === 'offer') {
+			await sock.rejectCall(call.id, call.from)
+		}
+	}
+})
+```
+
+### 🔔 Events to listen for
+
+```ts
+sock.ev.on('messages.upsert', ({ messages, type }) => { /* new / notified messages */ })
+sock.ev.on('messages.update', (updates) => { /* edits, deletes, reactions */ })
+sock.ev.on('message-receipt.update', (updates) => { /* read / delivered receipts */ })
+sock.ev.on('groups.update', (updates) => { /* group info changed */ })
+sock.ev.on('group-participants.update', (update) => { /* members added / removed */ })
+sock.ev.on('chats.upsert', (chats) => { /* new chats */ })
+sock.ev.on('contacts.update', (contacts) => { /* contact changes */ })
+sock.ev.on('connection.update', ({ connection }) => { /* open / close / connecting */ })
+sock.ev.on('creds.update', saveCreds) // always save credentials
+```
+
+---
+
+## 📱 Android Phone Identity — `Browsers.androidPhone()`
+
+Stock Baileys `rc14` has **no Android-phone browser entry**. ArslanMD-Baileys restores it:
+
+```ts
+import { Browsers } from 'arslanmd-baileys'
+
+Browsers.androidPhone('Chrome')   // → ['Chrome', 'Android', '15']
+Browsers.androidPhone('Firefox')  // → ['Firefox', 'Android', '15']
+```
+
+Use it as the socket browser:
+
+```ts
+const sock = makeWASocket({
+	auth: state,
+	browser: Browsers.androidPhone('Chrome')
+})
+```
+
+**Why it matters:** WhatsApp treats the companion identity as a trust signal. A web/Safari-class
+companion is **not sent view-once media** — WhatsApp withholds it server-side, so no download
+strategy can recover it. The Android Phone identity is the one WhatsApp delivers view-once media
+to. Pair on Safari (pairing under an Android identity fails with "Couldn't link device"), then
+connect as Android Phone.
+
+Other identities are available too:
+
+```ts
+Browsers.macOS('Chrome')    // → ['Mac OS', 'Chrome', '14.4.1']
+Browsers.windows('Chrome')  // → ['Windows', 'Chrome', '10.0.22631']
+Browsers.ubuntu('Chrome')   // → ['Ubuntu', 'Chrome', '22.04.4']
+Browsers.baileys('Chrome')  // → ['Baileys', 'Chrome', '6.5.0']
+Browsers.appropriate('Chrome') // → your OS & release, auto-detected
+```
+
+---
+
+## 👁️ View-Once Support
+
+There is no separate view-once API to call — view-once is a **delivery** problem, and this library
+solves it at the identity layer:
+
+1. Connect with `Browsers.androidPhone('Chrome')`.
+2. WhatsApp delivers view-once media to the socket (instead of withholding it).
+3. Download it with the stock helpers — `downloadMediaMessage(msg, 'buffer', {}, { reuploadRequest })`
+   or `downloadContentFromMessage(mediaNode, type)`.
+
+```ts
+import { downloadMediaMessage } from 'arslanmd-baileys'
+
+sock.ev.on('messages.upsert', async ({ messages }) => {
+	const msg = messages[0]
+	const inner = msg.message?.viewOnceMessageV2?.message
+		|| msg.message?.viewOnceMessage?.message
+	if (!inner) return
+
+	const buffer = await downloadMediaMessage(
+		msg,
+		'buffer',
+		{},
+		{ logger, reuploadRequest: sock.updateMediaMessage.bind(sock) }
+	)
+	// `buffer` is the recovered photo / video / voice note
+})
+```
+
+> **Tip:** cache view-once media **on arrival** (in `messages.upsert`). Quoted view-once messages
+> are stripped copies — WhatsApp removes the media key — so a reply-time download usually fails.
+> The arrival cache is the reliable path.
+
+---
+
+## ✅ Status Seen / React
+
+Status seen and status react use the **stock Baileys paths** — no custom API was invented, because
+none is needed:
+
+```ts
+// Mark a status as seen (sends the receipt)
+await sock.readMessages([statusMessageKey])
+
+// React to a status
+await sock.sendMessage(statusJid, {
+	react: { text: '❤️', key: statusMessageKey }
+})
+```
+
+> **Note:** there is no `sendStatusMention` in Baileys `rc14` — it does not exist upstream, so this
+> library does not invent one.
+
+---
+
+## 🗺️ Rendering Notes (live-verified)
+
+WhatsApp renders interactive content differently per chat type. These are **client-side rules**,
+verified live — not guesses:
+
+| Message type | DM (1:1) | Group | `@lid` chat |
+|---|---|---|---|
+| `sendButtons` (legacy) | ✅ Renders | ✅ Renders | ✅ Renders |
+| `sendList` (native-flow) | ⚠️ Not guaranteed | ✅ Renders | ❌ Never renders |
+| `sendCarousel` (native-flow) | ⚠️ Not guaranteed | ✅ Renders | ❌ Never renders |
+| `sendArticleCard` | ✅ Link-preview card | ✅ Link-preview card | ✅ Link-preview card |
+
+**Rules of thumb:**
+- Need buttons in a **DM**? Use `sendButtons` — the legacy format is the DM-safe path.
+- Need a picker in a **group**? Use `sendList`.
+- Need a rich card anywhere? Use `sendArticleCard` — it adapts per chat and never throws.
+- Interactive (`native_flow`) messages are delivered with the `<biz>` native-flow stanza node
+  WhatsApp Web sends, plus a `<bot biz_bot="1"/>` node in private chats.
+
+---
+
+## 📖 API Reference
+
+### Socket methods (new in ArslanMD-Baileys)
+
+| Method | Signature | Description |
+|---|---|---|
+| `sendButtons` | `sock.sendButtons(jid, opts, options?)` | Legacy quick-reply buttons — DM + groups |
+| `sendList` | `sock.sendList(jid, opts, options?)` | Tap-to-select picker (`single_select`) |
+| `sendCarousel` | `sock.sendCarousel(jid, opts, options?)` | Swipeable interactive cards |
+| `sendArticleCard` | `sock.sendArticleCard(jid, opts, options?)` | Link-preview article card, never throws |
+
+All four return the sent `WAMessage` (or `undefined` for `sendArticleCard` if every fallback
+failed). All accept the standard `MiscMessageGenerationOptions` as the last argument
+(`quoted`, `ephemeralExpiration`, etc.).
+
+### Content builders (pure, unit-testable)
+
+| Builder | Returns | Description |
+|---|---|---|
+| `buildButtonsMessageContent(opts)` | `{ buttonsMessage }` | Legacy buttons content |
+| `buildListMessageContent(opts)` | `{ interactiveMessage }` | Native-flow list content |
+| `buildCarouselCardContent(card, imageMessage?)` | `IInteractiveMessage` | One carousel card |
+| `buildCarouselMessageContent(cards)` | `{ carouselMessage }` | Carousel wrapper |
+| `buildArticleCardContent(opts)` | `{ text, contextInfo }` | Link-preview card content |
+
+### Browser helpers
+
+| Helper | Returns | Description |
+|---|---|---|
+| `Browsers.androidPhone(browser)` | `[browser, 'Android', '15']` | Android Phone identity (missing in stock rc14) |
+| `Browsers.macOS(browser)` | `['Mac OS', browser, '14.4.1']` | macOS identity |
+| `Browsers.windows(browser)` | `['Windows', browser, '10.0.22631']` | Windows identity |
+| `Browsers.ubuntu(browser)` | `['Ubuntu', browser, '22.04.4']` | Ubuntu identity |
+| `Browsers.baileys(browser)` | `['Baileys', browser, '6.5.0']` | Baileys identity |
+| `Browsers.appropriate(browser)` | auto-detected | Your OS & release |
+
+### Response events
+
+| Incoming message | Field to read |
+|---|---|
+| Button tap | `msg.message.buttonsResponseMessage.selectedButtonId` |
+| List row tap | `msg.message.listResponseMessage.singleSelectReply.selectedRowId` |
+| Carousel button tap | `msg.message.interactiveResponseMessage.nativeFlowResponseMessage.paramsJson` |
+
+### Stock socket methods (all included)
+
+Messages: `sendMessage`, `readMessages`, `sendPresenceUpdate`, `downloadMediaMessage`,
+`updateMediaMessage`, `rejectCall`. Groups: `groupCreate`, `groupParticipantsUpdate`,
+`groupUpdateSubject`, `groupUpdateDescription`, `groupInviteCode`, `groupRevokeInvite`,
+`groupAcceptInvite`, `groupSettingUpdate`, `groupToggleEphemeral`, `groupMemberAddMode`,
+`groupJoinApprovalMode`, `groupRequestParticipantsList`, `groupRequestParticipantsUpdate`,
+`groupLeave`. Newsletters: `newsletterCreate`, `newsletterFollow`, `newsletterUnfollow`,
+`newsletterMute`, `newsletterUnmute`, `newsletterReactMessage`, `newsletterFetchMessages`,
+`newsletterMetadata`, `newsletterUpdateName`, `newsletterUpdateDescription`,
+`newsletterUpdatePicture`, `newsletterDelete`. Chats: `updateProfilePicture`,
+`updateProfileName`, `updateBlockStatus`, `fetchBlocklist`, `fetchStatus`. Auth:
+`requestPairingCode`, `useMultiFileAuthState`, `fetchLatestBaileysVersion`.
+
+---
+
+## 🧪 Tests
+
+```bash
+yarn test        # unit + integration (Jest)
+yarn lint        # tsc + ESLint — must be 0 errors
+yarn build       # compile to lib/
+```
+
+**445/445 tests pass.** New ArslanMD features are covered by unit tests in `src/__tests__/` —
+button/list/carousel/article content builders, `Browsers.androidPhone`, and the socket helpers.
+
+---
+
+## 🙏 Credits
+
+- **Baileys** — the official library this project is based on
+  ([WhiskeySockets/Baileys](https://github.com/WhiskeySockets/Baileys), `v7.0.0-rc14`, MIT).
+  All protocol work, Signal integration and core socket code is theirs.
+- **Arslan-MD** — author of ArslanMD-Baileys. All ArslanMD features in this repo (buttons, lists,
+  carousel, article cards, `androidPhone`) are **original code**, written for the Arslan-MD bot.
+  No code was copied from any other Baileys variant.
+
+---
+
+## 📜 License
+
+**Proprietary — All Rights Reserved.** See [LICENSE](LICENSE).
+
+Copyright (c) 2026 Arslan-MD. All rights reserved. No part of this software may be copied,
 modified, redistributed, sublicensed, or used in any form without explicit written permission
 from Arslan-MD. Unauthorized copying will be reported via GitHub DMCA takedown.
 
-Thus, the maintainers of the project can't be held liable for any potential misuse of this project.
+> **Disclaimer:** ArslanMD-Baileys is an unofficial library. It is not affiliated with, endorsed
+> by, or connected to WhatsApp Inc. / Meta. Use it responsibly and in line with WhatsApp's Terms
+> of Service. The authors are not responsible for accounts restricted for automation.
+
+---
+
+<div align="center">
+
+**🌟 ArslanMD-Baileys — premium, secure, and built to render. 🌟**
+
+*Powered by Arslan-MD*
+
+</div>
