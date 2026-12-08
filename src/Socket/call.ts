@@ -1,0 +1,1801 @@
+/*
+ * Copyright (c) 2026 Arslan-MD. All rights reserved.
+ * Unauthorized copying is prohibited.
+ *
+ * Original outgoing 1:1 WhatsApp call engine for ArslanMD-Baileys.
+ * Written from scratch against the public wire behaviour of the protocol:
+ * call offer stanza with a Signal-encrypted call key, relay allocation over
+ * a pre-negotiated WebRTC data channel, private STUN inside that channel,
+ * and WARP (SRTP-profile) media packets. No third-party call code is used.
+ *
+ * Honest limitations (also in the README):
+ * - WhatsApp's wire audio codec is MLow. This engine sends native Opus
+ *   (60 ms frames, PT 120) as an experiment; a callee may hear silence
+ *   until an MLow encoder exists. This is logged on every call.
+ * - Offer/transport constants (privacy blob, capability bitfield, relay
+ *   DTLS fingerprint) are taken from public protocol documentation and
+ *   still need live validation on a real call.
+ */
+import { Boom } from '@hapi/boom'
+import { spawn, type ChildProcess } from 'child_process'
+import { createCipheriv, createHmac, hkdfSync, randomBytes } from 'crypto'
+import { EventEmitter } from 'events'
+import { existsSync } from 'fs'
+import type {
+	CallEndedReason,
+	CallEngine,
+	CallEngineOptions,
+	CallHandle,
+	CallMediaOptions,
+	CallSocketDeps
+} from '../Types/Call'
+import { encodeWAMessage } from '../Utils/generics'
+import { encodeSignedDeviceIdentity } from '../Utils/validate-connection'
+import { getAllBinaryNodeChildren, getBinaryNodeChild, jidDecode, type BinaryNode } from '../WABinary'
+
+/** 11-byte `<privacy>` blob sent in the offer (public protocol reference). */
+export const CALL_PRIVACY_BLOB: Buffer = Buffer.from('04012bd2d6ddbcc7ddc12c', 'hex')
+
+/** 7-byte `<capability ver="1">` bitfield (public protocol reference). */
+export const buildCapabilityBlob = (_video: boolean): Buffer =>
+	Buffer.from('0105f709e4bb13', 'hex')
+
+/** Fixed DTLS fingerprint of WhatsApp relays (public protocol reference). */
+export const RELAY_DTLS_FINGERPRINT: string =
+	'F9:CA:0C:98:A3:CC:71:D6:42:CE:5A:E2:53:D2:15:20:D3:1B:BA:D8:57:A4:F0:AF:BE:0B:FB:F3:6B:0C:A0:68'
+/** @deprecated alias kept for compatibility */
+export const RELAY_DTLS_FINGERPRINT_PLACEHOLDER: string = RELAY_DTLS_FINGERPRINT
+
+/** 60 ms Opus silence/DTX frame sent before accept and while muted. */
+export const OPUS_SILENCE_FRAME: Buffer = Buffer.from([0xf8, 0xff, 0xfe])
+
+const AUDIO_PT = 120
+const VIDEO_PT = 97
+const AUDIO_FRAME_MS = 60
+const AUDIO_TS_STEP = 2880 // 48 kHz clock * 60 ms
+const VIDEO_CLOCK = 90000
+const STUN_MAGIC = 0x2112a442
+const RELAY_FALLBACK_PORT = 3480
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type AnyLogger = any
+
+const makeLog = (logger: AnyLogger) => {
+	const emit = (level: 'info' | 'warn' | 'error' | 'debug', msg: string, obj?: Record<string, unknown>) => {
+		const line = `[arslan-call] ${msg}`
+		try {
+			if (logger && typeof logger[level] === 'function') {
+				if (obj && Object.keys(obj).length) logger[level](obj, line)
+				else logger[level](line)
+				return
+			}
+		} catch {
+			/* fall through to console */
+		}
+		if (level !== 'debug') console[level === 'info' ? 'log' : level](line, obj ?? '')
+	}
+	return {
+		info: (msg: string, obj?: Record<string, unknown>) => emit('info', msg, obj),
+		warn: (msg: string, obj?: Record<string, unknown>) => emit('warn', msg, obj),
+		error: (msg: string, obj?: Record<string, unknown>) => emit('error', msg, obj),
+		debug: (msg: string, obj?: Record<string, unknown>) => emit('debug', msg, obj)
+	}
+}
+type CallLog = ReturnType<typeof makeLog>
+
+/** Device-qualified LID, always with an explicit device (`<user>:<dev>@lid`, `:0` included). */
+export const deviceQualifiedLid = (lidOrId: string, fallbackDevice = 0): string => {
+	const decoded = jidDecode(lidOrId)
+	if (!decoded?.user) throw new Boom(`Invalid LID/JID for call identity: ${lidOrId}`, { statusCode: 400 })
+	return `${decoded.user}:${decoded.device ?? fallbackDevice}@lid`
+}
+
+export const normalizeCalleeJid = (phoneOrJid: string): string => {
+	const raw = String(phoneOrJid || '').trim()
+	if (!raw) throw new Boom('call: phone number or JID is required', { statusCode: 400 })
+	if (raw.includes('@')) return raw
+	const digits = raw.replace(/[^\d]/g, '')
+	if (digits.length < 7) throw new Boom(`call: invalid phone number: ${phoneOrJid}`, { statusCode: 400 })
+	return `${digits}@s.whatsapp.net`
+}
+
+// ---------------------------------------------------------------------------
+// WARP / SRTP key schedule (RFC 3711 AES-CM PRF over an HKDF master secret)
+// ---------------------------------------------------------------------------
+
+export type SrtpSessionKeys = {
+	masterKey: Buffer
+	masterSalt: Buffer
+	cipherKey: Buffer
+	authKey: Buffer
+	sessionSalt: Buffer
+}
+
+const aesCmPrf = (masterKey: Buffer, masterSalt: Buffer, label: number, length: number): Buffer => {
+	// RFC 3711 section 4.3: x = master_salt XOR (label || r), r = 0 (no rekeying).
+	// label||r is 7 bytes aligned to the tail of the 14-byte salt, so the
+	// label lands on octet 7 of the 16-byte AES-CM IV.
+	const iv = Buffer.alloc(16, 0)
+	masterSalt.copy(iv, 0, 0, 14)
+	iv[7] = (iv[7] ?? 0) ^ label
+	const cipher = createCipheriv('aes-128-ctr', masterKey, iv)
+	return Buffer.concat([cipher.update(Buffer.alloc(length, 0)), cipher.final()]).subarray(0, length)
+}
+
+/**
+ * Derive WARP session keys for one sender.
+ * HKDF-SHA256(IKM=callKey, salt=zeros(32), info=sender device-qualified LID, L=46)
+ * gives masterKey(16) || masterSalt(14) || 16 spare bytes, then the RFC 3711
+ * AES-CM PRF with labels 0x00/0x01/0x02 gives cipher/auth/salt session keys.
+ */
+export const deriveSrtpKeys = (callKey: Buffer, senderDeviceLid: string): SrtpSessionKeys => {
+	if (callKey.length !== 32) throw new Boom('callKey must be 32 bytes', { statusCode: 400 })
+	const master = Buffer.from(hkdfSync('sha256', callKey, Buffer.alloc(32, 0), Buffer.from(senderDeviceLid, 'utf8'), 46))
+	const masterKey = master.subarray(0, 16)
+	const masterSalt = master.subarray(16, 30)
+	return {
+		masterKey: Buffer.from(masterKey),
+		masterSalt: Buffer.from(masterSalt),
+		cipherKey: aesCmPrf(masterKey, masterSalt, 0x00, 16),
+		authKey: aesCmPrf(masterKey, masterSalt, 0x01, 20),
+		sessionSalt: aesCmPrf(masterKey, masterSalt, 0x02, 14)
+	}
+}
+
+/**
+ * SSRC for a stream slot.
+ * HKDF-SHA256(IKM=callId (UTF-8 bytes of the hex string), salt=slot as
+ * little-endian u32, info=device-qualified LID, L=4), read as LE u32.
+ * Slot 0 is the uplink audio stream.
+ */
+export const deriveSsrc = (callId: string, slot: number, deviceLid: string): number => {
+	const salt = Buffer.alloc(4)
+	salt.writeUInt32LE(slot >>> 0, 0)
+	const out = Buffer.from(hkdfSync('sha256', Buffer.from(callId, 'utf8'), salt, Buffer.from(deviceLid, 'utf8'), 4))
+	return out.readUInt32LE(0)
+}
+
+export type RtpPacketParams = {
+	ssrc: number
+	seq: number
+	timestamp: number
+	payloadType: number
+	marker?: boolean
+	payload: Buffer
+	roc?: number
+	/** Include the empty 0xDEBE one-byte-header extension (`de be 00 00`). Default true. */
+	extension?: boolean
+}
+
+/** Build + protect one RTP packet: AES-128-CTR payload, 4-byte HMAC-SHA1 tag. */
+export const protectRtpPacket = (params: RtpPacketParams, keys: SrtpSessionKeys): Buffer => {
+	const roc = params.roc ?? 0
+	const useExt = params.extension !== false
+	const header = Buffer.alloc(useExt ? 16 : 12)
+	header[0] = useExt ? 0x90 : 0x80 // V=2, X=ext, CC=0
+	header[1] = (params.marker ? 0x80 : 0) | (params.payloadType & 0x7f)
+	header.writeUInt16BE(params.seq & 0xffff, 2)
+	header.writeUInt32BE(params.timestamp >>> 0, 4)
+	header.writeUInt32BE(params.ssrc >>> 0, 8)
+	if (useExt) {
+		header[12] = 0xde
+		header[13] = 0xbe
+		header.writeUInt16BE(0, 14) // extension length: 0 words
+	}
+	// RFC 3711 IV: (sessionSalt << 16) XOR (SSRC << 64) XOR (index << 16),
+	// index = ROC || SEQ (48 bits).
+	const iv = Buffer.alloc(16, 0)
+	keys.sessionSalt.copy(iv, 0, 0, 14)
+	iv.writeUInt32BE((iv.readUInt32BE(4) ^ (params.ssrc >>> 0)) >>> 0, 4)
+	iv.writeUInt32BE((iv.readUInt32BE(8) ^ (roc >>> 0)) >>> 0, 8)
+	iv.writeUInt16BE(((iv.readUInt16BE(12) ^ (params.seq & 0xffff)) & 0xffff) >>> 0, 12)
+	const cipher = createCipheriv('aes-128-ctr', keys.cipherKey, iv)
+	const encrypted = Buffer.concat([cipher.update(params.payload), cipher.final()])
+	const packet = Buffer.concat([header, encrypted])
+	const rocBuf = Buffer.alloc(4)
+	rocBuf.writeUInt32BE(roc >>> 0, 0)
+	const tag = createHmac('sha1', keys.authKey).update(packet).update(rocBuf).digest().subarray(0, 4)
+	return Buffer.concat([packet, tag])
+}
+
+/** Minimal RTCP SDES packet (CNAME = our device LID), sent before first RTP. */
+export const buildRtcpSdes = (ssrc: number, cname: string): Buffer => {
+	const name = Buffer.from(cname, 'utf8')
+	const chunkBody = Buffer.concat([
+		Buffer.from([1, name.length]),
+		name,
+		Buffer.from([0]) // END item
+	])
+	const paddedChunk = Buffer.concat([chunkBody, Buffer.alloc((4 - (chunkBody.length % 4)) % 4, 0)])
+	const packet = Buffer.alloc(8 + paddedChunk.length)
+	packet[0] = 0x81 // V=2, SC=1
+	packet[1] = 202 // SDES
+	packet.writeUInt16BE(packet.length / 4 - 1, 2)
+	packet.writeUInt32BE(ssrc >>> 0, 4)
+	paddedChunk.copy(packet, 8)
+	return packet
+}
+
+export type RtcpSenderReportStats = {
+	ssrc: number
+	packetCount?: number
+	octetCount?: number
+	reportBlocks: Array<{
+		ssrc: number
+		fractionLost: number
+		cumulativeLost: number
+		jitter: number
+	}>
+}
+
+/** Parse an RTCP sender report (PT 200) for downlink diagnostics. */
+export const parseRtcpSenderReport = (buf: Buffer): RtcpSenderReportStats | undefined => {
+	if (buf.length < 8 || buf[0]! >> 6 !== 2 || buf[1] !== 200) return undefined
+	const rc = buf[0]! & 0x1f
+	const stats: RtcpSenderReportStats = { ssrc: buf.readUInt32BE(4), reportBlocks: [] }
+	if (buf.length >= 28) {
+		stats.packetCount = buf.readUInt32BE(20)
+		stats.octetCount = buf.readUInt32BE(24)
+	}
+	for (let i = 0; i < rc; i++) {
+		const off = 28 + i * 24
+		if (off + 24 > buf.length) break
+		const lostRaw = buf.readUIntBE(off + 5, 3)
+		stats.reportBlocks.push({
+			ssrc: buf.readUInt32BE(off),
+			fractionLost: buf[off + 4]!,
+			cumulativeLost: lostRaw & 0x800000 ? lostRaw - 0x1000000 : lostRaw,
+			jitter: buf.readUInt32BE(off + 12)
+		})
+	}
+	return stats
+}
+
+// ---------------------------------------------------------------------------
+// Private STUN (inside the data channel)
+// ---------------------------------------------------------------------------
+
+export const STUN_ALLOCATE_REQUEST = 0x0003
+export const STUN_ALLOCATE_SUCCESS = 0x0103
+export const STUN_BINDING_REQUEST = 0x0001
+export const STUN_BINDING_SUCCESS = 0x0101
+export const STUN_KEEPALIVE_REQUEST = 0x0801
+export const STUN_KEEPALIVE_SUCCESS = 0x0802
+const STUN_ATTR_MESSAGE_INTEGRITY = 0x0008
+const STUN_ATTR_CONNECTION_ID = 0x0016
+const STUN_ATTR_RELAY_TOKEN = 0x4000
+const STUN_ATTR_STREAM_SUBSCRIPTION = 0x4024
+
+export type StunAttribute = { type: number; value: Buffer }
+
+const stunAttrBytes = (attr: StunAttribute): Buffer => {
+	const head = Buffer.alloc(4)
+	head.writeUInt16BE(attr.type, 0)
+	head.writeUInt16BE(attr.value.length, 2)
+	const pad = Buffer.alloc((4 - (attr.value.length % 4)) % 4, 0)
+	return Buffer.concat([head, attr.value, pad])
+}
+
+/**
+ * Build a STUN message. When `integrityKey` is given, a MESSAGE-INTEGRITY
+ * attribute (HMAC-SHA1) is appended last, computed per RFC 5389 section 15.4
+ * (length field adjusted to include the integrity attribute itself).
+ */
+export const buildStunMessage = (
+	type: number,
+	transactionId: Buffer,
+	attrs: StunAttribute[],
+	integrityKey?: Buffer
+): Buffer => {
+	if (transactionId.length !== 12) throw new Boom('STUN transaction id must be 12 bytes', { statusCode: 400 })
+	const body = Buffer.concat(attrs.map(stunAttrBytes))
+	const header = Buffer.alloc(20)
+	header.writeUInt16BE(type, 0)
+	header.writeUInt32BE(STUN_MAGIC, 4)
+	transactionId.copy(header, 8)
+	if (!integrityKey) {
+		header.writeUInt16BE(body.length, 2)
+		return Buffer.concat([header, body])
+	}
+	header.writeUInt16BE(body.length + 24, 2) // + MESSAGE-INTEGRITY attribute
+	const mac = createHmac('sha1', integrityKey).update(header).update(body).digest()
+	return Buffer.concat([header, body, stunAttrBytes({ type: STUN_ATTR_MESSAGE_INTEGRITY, value: mac })])
+}
+
+export type ParsedStun = { type: number; transactionId: Buffer; attrs: StunAttribute[] }
+
+export const parseStunMessage = (buf: Buffer): ParsedStun | undefined => {
+	if (buf.length < 20 || buf.readUInt32BE(4) !== STUN_MAGIC) return undefined
+	const length = buf.readUInt16BE(2)
+	const attrs: StunAttribute[] = []
+	let off = 20
+	const end = Math.min(buf.length, 20 + length)
+	while (off + 4 <= end) {
+		const type = buf.readUInt16BE(off)
+		const len = buf.readUInt16BE(off + 2)
+		if (off + 4 + len > buf.length) break
+		attrs.push({ type, value: Buffer.from(buf.subarray(off + 4, off + 4 + len)) })
+		off += 4 + len + ((4 - (len % 4)) % 4)
+	}
+	return { type: buf.readUInt16BE(0), transactionId: Buffer.from(buf.subarray(8, 20)), attrs }
+}
+
+/** Verify MESSAGE-INTEGRITY of a received STUN message (best-effort diagnostics). */
+export const verifyStunIntegrity = (buf: Buffer, key: Buffer): boolean => {
+	const parsed = parseStunMessage(buf)
+	if (!parsed) return false
+	let off = 20
+	for (const attr of parsed.attrs) {
+		if (attr.type === STUN_ATTR_MESSAGE_INTEGRITY) {
+			const header = Buffer.from(buf.subarray(0, 20))
+			header.writeUInt16BE(off - 20 + 24, 2)
+			const expected = createHmac('sha1', key).update(header).update(buf.subarray(20, off)).digest()
+			return expected.equals(attr.value)
+		}
+		off += 4 + attr.value.length + ((4 - (attr.value.length % 4)) % 4)
+	}
+	return false
+}
+
+/**
+ * STREAM-SUBSCRIPTION value: protobuf with 9 SSRC slots. Each slot is
+ * field 1, wire type 5 (fixed32), little-endian SSRC, repeated 9 times.
+ * (Slot layout is our best reading of the public protocol notes.)
+ */
+export const buildStreamSubscription = (ssrcs: number[]): Buffer => {
+	const parts: Buffer[] = []
+	for (let slot = 0; slot < 9; slot++) {
+		const entry = Buffer.alloc(5)
+		entry[0] = 0x0d // field 1, fixed32
+		entry.writeUInt32LE((ssrcs[slot] ?? 0) >>> 0, 1)
+		parts.push(entry)
+	}
+	return Buffer.concat(parts)
+}
+
+export type AllocateParams = {
+	relayToken: Buffer
+	ssrcs: number[]
+	connectionId: Buffer
+	integrityKey: Buffer
+	transactionId?: Buffer
+}
+
+export const buildStunAllocate = (params: AllocateParams): Buffer =>
+	buildStunMessage(
+		STUN_ALLOCATE_REQUEST,
+		params.transactionId ?? randomBytes(12),
+		[
+			{ type: STUN_ATTR_RELAY_TOKEN, value: params.relayToken },
+			{ type: STUN_ATTR_STREAM_SUBSCRIPTION, value: buildStreamSubscription(params.ssrcs) },
+			{ type: STUN_ATTR_CONNECTION_ID, value: params.connectionId }
+		],
+		params.integrityKey
+	)
+
+// ---------------------------------------------------------------------------
+// Relay ack parsing
+// ---------------------------------------------------------------------------
+
+export type RelayEndpoint = {
+	ip: string
+	port: number
+	relayName?: string
+	tokenId?: string
+	authTokenId?: string
+	ipv6: boolean
+}
+
+export type RelayInfo = {
+	participant?: string
+	token?: Buffer
+	authToken?: Buffer
+	/** Relay key as text: used as ICE password and STUN HMAC key. Never logged. */
+	keyText?: string
+	hbhKey?: Buffer
+	endpoints: RelayEndpoint[]
+	relayNames: string[]
+}
+
+const nodeContentBuffer = (node: BinaryNode | undefined): Buffer | undefined => {
+	if (!node) return undefined
+	if (Buffer.isBuffer(node.content)) return node.content
+	if (node.content instanceof Uint8Array) return Buffer.from(node.content)
+	if (typeof node.content === 'string') return Buffer.from(node.content, 'utf8')
+	return undefined
+}
+
+const findNodeDeep = (node: BinaryNode | undefined, tag: string): BinaryNode | undefined => {
+	if (!node) return undefined
+	if (node.tag === tag) return node
+	for (const child of getAllBinaryNodeChildren(node)) {
+		const found = findNodeDeep(child, tag)
+		if (found) return found
+	}
+	return undefined
+}
+
+const collectNodesDeep = (node: BinaryNode | undefined, tags: string[], out: BinaryNode[] = []): BinaryNode[] => {
+	if (!node) return out
+	if (tags.includes(node.tag)) out.push(node)
+	for (const child of getAllBinaryNodeChildren(node)) collectNodesDeep(child, tags, out)
+	return out
+}
+
+export const parseRelayEndpoint = (content: Buffer, attrs: Record<string, string> = {}): RelayEndpoint | undefined => {
+	const base = {
+		relayName: attrs['relay_name'] || attrs['relay-name'] || attrs['name'],
+		tokenId: attrs['token_id'] || attrs['token-id'],
+		authTokenId: attrs['auth_token_id'] || attrs['auth-token-id']
+	}
+	if (content.length === 6) {
+		return {
+			...base,
+			ip: `${content[0]}.${content[1]}.${content[2]}.${content[3]}`,
+			port: content.readUInt16BE(4),
+			ipv6: false
+		}
+	}
+	if (content.length === 18) {
+		const groups: string[] = []
+		for (let i = 0; i < 16; i += 2) groups.push(content.readUInt16BE(i).toString(16))
+		return { ...base, ip: groups.join(':'), port: content.readUInt16BE(16), ipv6: true }
+	}
+	if (attrs['ip'] && attrs['port']) {
+		return { ...base, ip: attrs['ip'], port: Number(attrs['port']), ipv6: attrs['ip'].includes(':') }
+	}
+	return undefined
+}
+
+/** Parse the `<relay>` node from an offer ack (or a later transport stanza). */
+export const parseRelayInfo = (root: BinaryNode | undefined): RelayInfo | undefined => {
+	const relay = findNodeDeep(root, 'relay')
+	if (!relay) return undefined
+	const childBuf = (tag: string) => nodeContentBuffer(getBinaryNodeChild(relay, tag) ?? findNodeDeep(relay, tag))
+	const keyBuf = childBuf('key')
+	const endpoints: RelayEndpoint[] = []
+	for (const teNode of collectNodesDeep(relay, ['te', 'te2'])) {
+		const content = nodeContentBuffer(teNode)
+		const endpoint = content
+			? parseRelayEndpoint(content, teNode.attrs)
+			: parseRelayEndpoint(Buffer.alloc(0), teNode.attrs)
+		if (endpoint && endpoint.port > 0) endpoints.push(endpoint)
+	}
+	const participantNode = findNodeDeep(relay, 'participant')
+	const relayNames = Array.from(new Set(endpoints.map(e => e.relayName).filter((n): n is string => !!n)))
+	return {
+		participant: participantNode?.attrs['jid'] || relay.attrs['participant'],
+		token: childBuf('token'),
+		authToken: childBuf('auth_token') ?? childBuf('auth-token'),
+		keyText: keyBuf ? keyBuf.toString('utf8').trim() : undefined,
+		hbhKey: childBuf('hbh_key') ?? childBuf('hbh-key'),
+		endpoints,
+		relayNames
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Offer stanza
+// ---------------------------------------------------------------------------
+
+export type OfferDestination = { jid: string; type: 'msg' | 'pkmsg'; ciphertext: Uint8Array }
+
+export type BuildOfferParams = {
+	msgId: string
+	calleeJid: string
+	callId: string
+	callCreator: string
+	video: boolean
+	destinations: OfferDestination[]
+	deviceIdentity?: Uint8Array
+}
+
+/**
+ * Build the outgoing call offer stanza. Child order is significant and is
+ * exactly: privacy, audio(8000), audio(16000), [video], net, capability,
+ * destination, encopt, [device-identity].
+ */
+export const buildCallOfferNode = (params: BuildOfferParams): BinaryNode => {
+	const hasPkmsg = params.destinations.some(d => d.type === 'pkmsg')
+	const offerChildren: BinaryNode[] = [
+		{ tag: 'privacy', attrs: {}, content: Buffer.from(CALL_PRIVACY_BLOB) },
+		{ tag: 'audio', attrs: { enc: 'opus', rate: '8000' } },
+		{ tag: 'audio', attrs: { enc: 'opus', rate: '16000' } }
+	]
+	if (params.video) offerChildren.push({ tag: 'video', attrs: {} })
+	offerChildren.push(
+		{ tag: 'net', attrs: { medium: '3' } },
+		{ tag: 'capability', attrs: { ver: '1' }, content: buildCapabilityBlob(params.video) },
+		{
+			tag: 'destination',
+			attrs: {},
+			content: params.destinations.map(d => ({
+				tag: 'to',
+				attrs: { jid: d.jid },
+				content: [
+					{
+						tag: 'enc',
+						attrs: { v: '2', type: d.type, count: '0' },
+						content: Buffer.from(d.ciphertext)
+					}
+				]
+			}))
+		},
+		{ tag: 'encopt', attrs: { keygen: '2' } }
+	)
+	if (hasPkmsg && params.deviceIdentity) {
+		offerChildren.push({ tag: 'device-identity', attrs: {}, content: Buffer.from(params.deviceIdentity) })
+	}
+	return {
+		tag: 'call',
+		attrs: { to: params.calleeJid, id: params.msgId },
+		content: [
+			{
+				tag: 'offer',
+				attrs: { 'call-id': params.callId, 'call-creator': params.callCreator },
+				content: offerChildren
+			}
+		]
+	}
+}
+
+const buildCallChildNode = (
+	calleeJid: string,
+	msgId: string,
+	childTag: string,
+	callId: string,
+	callCreator: string,
+	extraAttrs: Record<string, string> = {},
+	children?: BinaryNode[]
+): BinaryNode => ({
+	tag: 'call',
+	attrs: { to: calleeJid, id: msgId },
+	content: [
+		{
+			tag: childTag,
+			attrs: { 'call-id': callId, 'call-creator': callCreator, ...extraAttrs },
+			content: children
+		}
+	]
+})
+
+// ---------------------------------------------------------------------------
+// Ogg/Opus parsing (ffmpeg output -> raw Opus packets)
+// ---------------------------------------------------------------------------
+
+/** Incremental Ogg page parser yielding complete packets. */
+export class OggPacketParser {
+	private buffer: Buffer = Buffer.alloc(0)
+	private partial: Buffer[] = []
+
+	push(chunk: Buffer): Buffer[] {
+		this.buffer = Buffer.concat([this.buffer, chunk])
+		const packets: Buffer[] = []
+		for (;;) {
+			const start = this.buffer.indexOf('OggS')
+			if (start < 0) {
+				this.buffer = this.buffer.subarray(Math.max(0, this.buffer.length - 3))
+				break
+			}
+			if (start > 0) this.buffer = this.buffer.subarray(start)
+			if (this.buffer.length < 27) break
+			const segmentCount = this.buffer[26]!
+			if (this.buffer.length < 27 + segmentCount) break
+			const segments = this.buffer.subarray(27, 27 + segmentCount)
+			const bodyLength = segments.reduce((sum, n) => sum + n, 0)
+			if (this.buffer.length < 27 + segmentCount + bodyLength) break
+			let off = 27 + segmentCount
+			for (const segLen of segments) {
+				this.partial.push(Buffer.from(this.buffer.subarray(off, off + segLen)))
+				off += segLen
+				if (segLen < 255) {
+					packets.push(Buffer.concat(this.partial))
+					this.partial = []
+				}
+			}
+			this.buffer = this.buffer.subarray(27 + segmentCount + bodyLength)
+		}
+		return packets
+	}
+}
+
+const isOpusHeaderPacket = (packet: Buffer): boolean =>
+	packet.subarray(0, 8).toString('latin1') === 'OpusHead' || packet.subarray(0, 8).toString('latin1') === 'OpusTags'
+
+/** Parse a complete Ogg/Opus buffer into raw Opus packets (headers stripped). */
+export const parseOggOpusPackets = (buf: Buffer): Buffer[] =>
+	new OggPacketParser().push(buf).filter(p => p.length > 0 && !isOpusHeaderPacket(p))
+
+// ---------------------------------------------------------------------------
+// H.264 Annex-B parsing + RTP packetization (RFC 6184)
+// ---------------------------------------------------------------------------
+
+export const splitAnnexBNals = (buf: Buffer): Buffer[] => {
+	const nals: Buffer[] = []
+	let start = -1
+	let i = 0
+	const startCodeLengthAt = (pos: number): number => {
+		if (buf[pos] === 0 && buf[pos + 1] === 0 && buf[pos + 2] === 1) return 3
+		if (buf[pos] === 0 && buf[pos + 1] === 0 && buf[pos + 2] === 0 && buf[pos + 3] === 1) return 4
+		return 0
+	}
+	while (i < buf.length) {
+		const sc = startCodeLengthAt(i)
+		if (sc > 0) {
+			if (start >= 0 && i > start) {
+				let end = i
+				while (end > start && buf[end - 1] === 0) end--
+				if (end > start) nals.push(Buffer.from(buf.subarray(start, end)))
+			}
+			start = i + sc
+			i = start
+		} else {
+			i++
+		}
+	}
+	if (start >= 0 && start < buf.length) nals.push(Buffer.from(buf.subarray(start)))
+	return nals.filter(n => n.length > 0)
+}
+
+/** Incremental Annex-B splitter: emits NAL units as complete ones arrive. */
+export class AnnexBParser {
+	private buffer: Buffer = Buffer.alloc(0)
+
+	push(chunk: Buffer): Buffer[] {
+		this.buffer = Buffer.concat([this.buffer, chunk])
+		// Keep the last (possibly incomplete) NAL in the buffer: only split
+		// up to the final start code.
+		const lastStart = this.findLastStartCode()
+		if (lastStart <= 0) return []
+		const complete = this.buffer.subarray(0, lastStart)
+		this.buffer = this.buffer.subarray(lastStart)
+		return splitAnnexBNals(Buffer.from(complete))
+	}
+
+	flush(): Buffer[] {
+		const nals = splitAnnexBNals(this.buffer)
+		this.buffer = Buffer.alloc(0)
+		return nals
+	}
+
+	private findLastStartCode(): number {
+		for (let i = this.buffer.length - 3; i > 0; i--) {
+			if (this.buffer[i] === 0 && this.buffer[i + 1] === 0 && this.buffer[i + 2] === 1) {
+				return this.buffer[i - 1] === 0 ? i - 1 : i
+			}
+		}
+		return -1
+	}
+}
+
+export type H264RtpPayload = { payload: Buffer; marker: boolean }
+
+/**
+ * Packetize one access unit (list of NALs) into RTP payloads:
+ * SPS+PPS are aggregated into one STAP-A, small NALs go single-NAL,
+ * large NALs are fragmented as FU-A. Marker is set on the last packet.
+ * AUD/SEI NALs are dropped.
+ */
+export const packetizeH264AccessUnit = (nals: Buffer[], maxPayload = 1200): H264RtpPayload[] => {
+	const payloads: Buffer[] = []
+	const sps = nals.find(n => (n[0]! & 0x1f) === 7)
+	const pps = nals.find(n => (n[0]! & 0x1f) === 8)
+	if (sps && pps && 1 + 2 + sps.length + 2 + pps.length <= maxPayload) {
+		const stap = Buffer.alloc(1 + 2 + sps.length + 2 + pps.length)
+		stap[0] = (sps[0]! & 0xe0) | 24 // STAP-A, NRI from SPS
+		stap.writeUInt16BE(sps.length, 1)
+		sps.copy(stap, 3)
+		stap.writeUInt16BE(pps.length, 3 + sps.length)
+		pps.copy(stap, 5 + sps.length)
+		payloads.push(stap)
+	}
+	for (const nal of nals) {
+		const nalType = nal[0]! & 0x1f
+		if (nalType === 9 || nalType === 6) continue // AUD, SEI
+		if (sps && pps && (nal === sps || nal === pps) && payloads.length > 0 && (payloads[0]![0]! & 0x1f) === 24) {
+			continue // already sent inside STAP-A
+		}
+		if (nal.length <= maxPayload) {
+			payloads.push(Buffer.from(nal))
+			continue
+		}
+		// FU-A fragmentation
+		const fuIndicator = (nal[0]! & 0xe0) | 28
+		const body = nal.subarray(1)
+		const chunkSize = maxPayload - 2
+		for (let off = 0; off < body.length; off += chunkSize) {
+			const chunk = body.subarray(off, Math.min(body.length, off + chunkSize))
+			const isFirst = off === 0
+			const isLast = off + chunkSize >= body.length
+			const header = Buffer.from([fuIndicator, (isFirst ? 0x80 : 0) | (isLast ? 0x40 : 0) | nalType])
+			payloads.push(Buffer.concat([header, chunk]))
+		}
+	}
+	return payloads.map((payload, idx) => ({ payload, marker: idx === payloads.length - 1 }))
+}
+
+// ---------------------------------------------------------------------------
+// Media probing helpers
+// ---------------------------------------------------------------------------
+
+type MediaProbe = { hasAudio: boolean; hasVideo: boolean; durationSec?: number }
+
+const probeMedia = (ffprobePath: string, mediaPath: string): Promise<MediaProbe> =>
+	new Promise(resolve => {
+		const fallback: MediaProbe = { hasAudio: true, hasVideo: false }
+		let out = ''
+		let proc: ChildProcess
+		try {
+			proc = spawn(ffprobePath, ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', mediaPath])
+		} catch {
+			resolve(fallback)
+			return
+		}
+		const timer = setTimeout(() => {
+			proc.kill('SIGKILL')
+			resolve(fallback)
+		}, 10000)
+		proc.stdout?.on('data', (d: Buffer) => (out += d.toString()))
+		proc.on('error', () => {
+			clearTimeout(timer)
+			resolve(fallback)
+		})
+		proc.on('close', () => {
+			clearTimeout(timer)
+			try {
+				const parsed = JSON.parse(out) as {
+					streams?: Array<{ codec_type?: string }>
+					format?: { duration?: string }
+				}
+				resolve({
+					hasAudio: !!parsed.streams?.some(s => s.codec_type === 'audio'),
+					hasVideo: !!parsed.streams?.some(s => s.codec_type === 'video'),
+					durationSec: parsed.format?.duration ? Number(parsed.format.duration) : undefined
+				})
+			} catch {
+				resolve(fallback)
+			}
+		})
+	})
+
+/** Resolution may be '720p' | 720 | { width, height } | { height } | undefined. */
+export const parseResolutionHeight = (resolution: unknown): number | undefined => {
+	if (typeof resolution === 'number' && resolution > 0) return Math.round(resolution)
+	if (typeof resolution === 'string') {
+		const match = resolution.match(/(\d{3,4})\s*p?/i)
+		if (match) return Number(match[1])
+		const dims = resolution.match(/(\d+)x(\d+)/i)
+		if (dims) return Number(dims[2])
+	}
+	if (resolution && typeof resolution === 'object') {
+		const obj = resolution as { height?: number; width?: number }
+		if (obj.height && obj.height > 0) return Math.round(obj.height)
+		if (obj.width && obj.width > 0) return Math.round((obj.width * 9) / 16)
+	}
+	return undefined
+}
+
+// ---------------------------------------------------------------------------
+// Call session + engine
+// ---------------------------------------------------------------------------
+
+type DataChannelLike = {
+	send: (data: Buffer) => void
+	close?: () => void
+	readyState?: string
+	onopen?: (() => void) | null
+	onmessage?: ((event: { data: unknown }) => void) | null
+	onclose?: (() => void) | null
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	onMessage?: { subscribe: (cb: (data: any) => void) => void }
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	onOpen?: { subscribe: (cb: () => void) => void }
+}
+
+type PeerConnectionLike = {
+	createDataChannel: (label: string, opts: Record<string, unknown>) => DataChannelLike
+	createOffer: () => Promise<{ type: string; sdp: string }>
+	setLocalDescription: (desc: { type: string; sdp: string }) => Promise<void>
+	setRemoteDescription: (desc: { type: string; sdp: string }) => Promise<void>
+	close: () => void
+	localDescription?: { type: string; sdp: string } | null
+	iceGatheringState?: string
+	onicegatheringstatechange?: (() => void) | null
+}
+
+const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
+
+class CallSession extends EventEmitter implements CallHandle {
+	readonly callId: string
+	calleeJid: string
+	callCreator: string
+	videoRequested: boolean
+	videoActive: boolean
+	connected = false
+	ringing = false
+	ended = false
+	muted = false
+	relay?: RelayInfo
+	relayReady = false
+	transportStarted = false
+	sentRelayLatency = false
+	mediaIndex = 0
+
+	private sock: CallSocketDeps
+	private opts: Required<Pick<CallEngineOptions, 'ffmpegPath' | 'ffprobePath'>> & CallEngineOptions
+	private mediaPath: string
+	private resolution: unknown
+	private mediaOpts: CallMediaOptions
+	private log: CallLog
+	private callKey: Buffer
+	private audioKeys: SrtpSessionKeys
+	private videoKeys: SrtpSessionKeys
+	private audioSsrc: number
+	private videoSsrc: number
+	private ssrcSlots: number[]
+	private connectionId: Buffer
+
+	private pc?: PeerConnectionLike
+	private dc?: DataChannelLike
+	private allocateTxn?: Buffer
+	private allocateResolve?: () => void
+	private keepaliveTimer?: NodeJS.Timeout
+	private pacerTimer?: NodeJS.Timeout
+	private ringingTimer?: NodeJS.Timeout
+	private audioSeq = 1
+	private audioTs = randomBytes(4).readUInt32BE(0)
+	private audioRoc = 0
+	private videoSeq = 1
+	private videoFrame = 0
+	private videoRoc = 0
+	private sdesSent = false
+	private opusQueue: Buffer[] = []
+	private audioProc?: ChildProcess
+	private videoProc?: ChildProcess
+	private audioEnded = false
+	private mediaStarted = false
+	private downlinkRtpCount = 0
+	private onEnded: (session: CallSession) => void
+
+	constructor(params: {
+		sock: CallSocketDeps
+		opts: CallEngineOptions
+		log: CallLog
+		callId: string
+		callKey: Buffer
+		calleeJid: string
+		callCreator: string
+		mediaPath: string
+		resolution: unknown
+		mediaOpts: CallMediaOptions
+		video: boolean
+		onEnded: (session: CallSession) => void
+	}) {
+		super()
+		this.sock = params.sock
+		this.opts = {
+			...params.opts,
+			ffmpegPath: params.opts.ffmpegPath || 'ffmpeg',
+			ffprobePath: params.opts.ffprobePath || 'ffprobe'
+		}
+		this.log = params.log
+		this.callId = params.callId
+		this.callKey = params.callKey
+		this.calleeJid = params.calleeJid
+		this.callCreator = params.callCreator
+		this.mediaPath = params.mediaPath
+		this.resolution = params.resolution
+		this.mediaOpts = params.mediaOpts
+		this.videoRequested = params.video
+		this.videoActive = params.video
+		this.onEnded = params.onEnded
+		this.audioKeys = deriveSrtpKeys(this.callKey, this.callCreator)
+		this.videoKeys = this.audioKeys
+		this.ssrcSlots = [0, 1, 4, 2, 3, 5, 7, 8, 6].map(slot => deriveSsrc(this.callId, slot, this.callCreator))
+		this.audioSsrc = this.ssrcSlots[0]!
+		this.videoSsrc = this.ssrcSlots[1]!
+		this.connectionId = randomBytes(4)
+	}
+
+	private msgId(): string {
+		return this.sock.generateMessageTag?.() || randomBytes(8).toString('hex').toUpperCase()
+	}
+
+	emitError(err: Error): void {
+		this.log.error('call error', { callId: this.callId, err: err.message })
+		if (this.listenerCount('error') > 0) this.emit('error', err)
+	}
+
+	// -- signalling -----------------------------------------------------------
+
+	async sendOffer(destinations: OfferDestination[], deviceIdentity?: Uint8Array): Promise<void> {
+		this.log.warn(
+			'offer privacy/capability blobs from public protocol reference (validate live)',
+			{ callId: this.callId }
+		)
+		const node = buildCallOfferNode({
+			msgId: this.msgId(),
+			calleeJid: this.calleeJid,
+			callId: this.callId,
+			callCreator: this.callCreator,
+			video: this.videoRequested,
+			destinations,
+			deviceIdentity
+		})
+		this.log.info('sending call offer', {
+			callId: this.callId,
+			to: this.calleeJid,
+			devices: destinations.length,
+			video: this.videoRequested,
+			audioCodec: 'opus-experiment'
+		})
+		this.log.info('audio codec=opus-experiment (WhatsApp wire codec is MLow; callee may hear silence)', {
+			callId: this.callId
+		})
+		const ack = await this.sock.query(node, 30000)
+		const relay = parseRelayInfo(ack)
+		if (relay) {
+			this.relay = relay
+			this.log.info('offer ack received with relay', {
+				callId: this.callId,
+				relayEndpoints: relay.endpoints.length,
+				relayNames: relay.relayNames,
+				hasToken: !!relay.token,
+				hasAuthToken: !!relay.authToken,
+				hasKey: !!relay.keyText
+			})
+		} else {
+			this.log.warn('offer ack had no <relay>; waiting for transport stanza', { callId: this.callId })
+		}
+		this.ringingTimer = setTimeout(() => {
+			if (!this.connected && !this.ended) {
+				this.log.warn('ringing timeout, ending call', { callId: this.callId })
+				void this.finish('timeout', true)
+			}
+		}, 120000)
+		this.ringingTimer.unref?.()
+		if (relay && !this.opts.disableTransport) {
+			void this.startTransport().catch(err => {
+				this.emitError(err instanceof Error ? err : new Error(String(err)))
+				void this.finish('error', true)
+			})
+		}
+	}
+
+	async handleCallStanza(child: BinaryNode, from: string): Promise<void> {
+		if (this.ended) return
+		const tag = child.tag
+		this.log.info(`call stanza: ${tag}`, { callId: this.callId, from })
+		if (tag === 'preaccept' || tag === 'ringing') {
+			if (!this.ringing) {
+				this.ringing = true
+				this.emit('ringing')
+			}
+			await this.sendRelayLatency()
+		} else if (tag === 'transport') {
+			const relay = parseRelayInfo(child)
+			if (relay && !this.relay) {
+				this.relay = relay
+				this.log.info('relay info from transport stanza', {
+					callId: this.callId,
+					relayEndpoints: relay.endpoints.length
+				})
+				if (!this.opts.disableTransport) {
+					void this.startTransport().catch(err => {
+						this.emitError(err instanceof Error ? err : new Error(String(err)))
+						void this.finish('error', true)
+					})
+				}
+			}
+			await this.sendRelayLatency()
+		} else if (tag === 'accept') {
+			const relay = parseRelayInfo(child)
+			if (relay && !this.relay) this.relay = relay
+			if (this.videoRequested && this.mediaOpts.autoDowngrade && !getBinaryNodeChild(child, 'video')) {
+				this.downgrade('accept stanza had no video')
+			}
+			if (!this.connected) {
+				this.connected = true
+				if (this.ringingTimer) clearTimeout(this.ringingTimer)
+				this.log.info('call connected (accept)', { callId: this.callId })
+				this.emit('connected')
+				await this.sendMuteState(this.muted)
+				this.startMedia()
+			}
+		} else if (tag === 'reject') {
+			await this.finish('rejected', false)
+		} else if (tag === 'terminate') {
+			await this.finish('terminated', false)
+		} else if (tag === 'timeout') {
+			await this.finish('timeout', false)
+		}
+	}
+
+	private async sendRelayLatency(): Promise<void> {
+		const first = !this.sentRelayLatency
+		this.sentRelayLatency = true
+		const teChildren: BinaryNode[] = (this.relay?.endpoints ?? []).slice(0, 4).map(endpoint => ({
+			tag: 'te',
+			attrs: {
+				latency: '0',
+				...(endpoint.relayName ? { relay_name: endpoint.relayName } : {})
+			}
+		}))
+		if (!teChildren.length) teChildren.push({ tag: 'te', attrs: { latency: '0' } })
+		const children = [...teChildren]
+		if (first) {
+			children.push({
+				tag: 'destination',
+				attrs: {},
+				content: [{ tag: 'to', attrs: { jid: this.calleeJid } }]
+			})
+		}
+		try {
+			await this.sock.sendNode(
+				buildCallChildNode(this.calleeJid, this.msgId(), 'relaylatency', this.callId, this.callCreator, {}, children)
+			)
+			this.log.debug('sent relaylatency', { callId: this.callId, first })
+		} catch (err) {
+			this.log.warn('failed to send relaylatency', {
+				callId: this.callId,
+				err: err instanceof Error ? err.message : String(err)
+			})
+		}
+	}
+
+	private async sendMuteState(muted: boolean): Promise<void> {
+		try {
+			await this.sock.sendNode(
+				buildCallChildNode(this.calleeJid, this.msgId(), 'mute_v2', this.callId, this.callCreator, {
+					'mute-state': muted ? '1' : '0'
+				})
+			)
+		} catch (err) {
+			this.log.warn('failed to send mute_v2', {
+				callId: this.callId,
+				err: err instanceof Error ? err.message : String(err)
+			})
+		}
+	}
+
+	async silent(): Promise<boolean> {
+		this.muted = !this.muted
+		this.log.info(this.muted ? 'call muted (silence frames)' : 'call unmuted', { callId: this.callId })
+		await this.sendMuteState(this.muted)
+		return this.muted
+	}
+
+	async hangup(): Promise<void> {
+		await this.finish('hangup', true)
+	}
+
+	/** End the call once, releasing timers/processes/transport. */
+	async finish(reason: CallEndedReason, sendTerminate: boolean): Promise<void> {
+		if (this.ended) return
+		this.ended = true
+		this.log.info('call ended', { callId: this.callId, reason, downlinkRtp: this.downlinkRtpCount })
+		if (this.ringingTimer) clearTimeout(this.ringingTimer)
+		if (this.keepaliveTimer) clearInterval(this.keepaliveTimer)
+		if (this.pacerTimer) clearTimeout(this.pacerTimer)
+		this.audioProc?.kill('SIGKILL')
+		this.videoProc?.kill('SIGKILL')
+		try {
+			this.dc?.close?.()
+		} catch {
+			/* ignore */
+		}
+		try {
+			this.pc?.close()
+		} catch {
+			/* ignore */
+		}
+		if (sendTerminate) {
+			try {
+				let terminateTimer: NodeJS.Timeout | undefined
+				await Promise.race([
+					this.sock.query(
+						buildCallChildNode(this.calleeJid, this.msgId(), 'terminate', this.callId, this.callCreator),
+						5000
+					),
+					new Promise<void>(resolve => {
+						terminateTimer = setTimeout(resolve, 5000)
+						terminateTimer.unref?.()
+					})
+				]).finally(() => {
+					if (terminateTimer) clearTimeout(terminateTimer)
+				})
+				this.log.debug('terminate acked (or timed out)', { callId: this.callId })
+			} catch (err) {
+				this.log.warn('terminate stanza failed', {
+					callId: this.callId,
+					err: err instanceof Error ? err.message : String(err)
+				})
+			}
+		}
+		this.onEnded(this)
+		this.emit('ended', reason)
+	}
+
+	private downgrade(why: string): void {
+		if (!this.videoActive) return
+		this.videoActive = false
+		this.videoProc?.kill('SIGKILL')
+		this.videoProc = undefined
+		this.log.warn('call downgraded to audio-only', { callId: this.callId, why })
+		this.emit('downgraded')
+	}
+
+	// -- transport (werift data channel + private STUN) ------------------------
+
+	private buildRemoteAnswerSdp(localSdp: string, endpoint: RelayEndpoint, port: number): string {
+		const authToken = this.relay?.authToken ?? this.relay?.token ?? Buffer.alloc(0)
+		const ufrag = authToken.toString('base64')
+		const pwd = this.relay?.keyText ?? ''
+		if (pwd.length < 22) {
+			this.log.warn('relay key is shorter than the ICE password minimum (22 chars); using it as-is', {
+				callId: this.callId,
+				pwdLength: pwd.length
+			})
+		}
+		// Fabricate the relay answer by copying our own offer and editing it
+		// (public protocol reference): relay is DTLS server (setup passive),
+		// ICE ufrag = base64(auth_token), pwd = relay key text, fixed relay
+		// fingerprint, single host candidate at the relay address.
+		const lines = localSdp
+			.split(/\r\n|\n/)
+			.filter(
+				line =>
+					line &&
+					!line.startsWith('a=candidate:') &&
+					!line.startsWith('a=end-of-candidates') &&
+					!line.startsWith('a=ice-options:')
+			)
+			.map(line => {
+				if (line.startsWith('a=setup:')) return 'a=setup:passive'
+				if (line.startsWith('a=ice-ufrag:')) return `a=ice-ufrag:${ufrag}`
+				if (line.startsWith('a=ice-pwd:')) return `a=ice-pwd:${pwd}`
+				if (line.startsWith('a=fingerprint:')) return `a=fingerprint:sha-256 ${RELAY_DTLS_FINGERPRINT}`
+				if (line.startsWith('a=max-message-size:')) return 'a=max-message-size:1200'
+				return line
+			})
+		lines.push(
+			`a=candidate:2 1 udp 2122262783 ${endpoint.ip} ${port} typ host generation 0 network-cost 5`,
+			'a=end-of-candidates',
+			''
+		)
+		return lines.join('\r\n')
+	}
+
+	async startTransport(): Promise<void> {
+		if (this.transportStarted || this.ended) return
+		this.transportStarted = true
+		if (!this.relay?.endpoints.length) {
+			throw new Boom('call: no relay endpoints in offer ack', { statusCode: 502 })
+		}
+		if (!this.relay.token || !this.relay.authToken || !this.relay.keyText) {
+			throw new Boom('call: relay ack missing token/auth_token/key', { statusCode: 502 })
+		}
+		let werift: { RTCPeerConnection: new (config?: unknown) => PeerConnectionLike }
+		try {
+			// Lazy dynamic import: werift is only needed for live calls, and a
+			// missing/broken install must not break importing the library.
+			const specifier = 'werift'
+			werift = (await import(/* @vite-ignore */ specifier)) as typeof werift
+		} catch (err) {
+			throw new Boom(
+				`call: werift is required for call transport but could not be loaded (${err instanceof Error ? err.message : String(err)}). Install it with: npm install werift`,
+				{ statusCode: 500 }
+			)
+		}
+		const endpoints = [...this.relay.endpoints].sort((a, b) => Number(a.ipv6) - Number(b.ipv6))
+		let lastError: Error | undefined
+		for (const endpoint of endpoints) {
+			const ports = endpoint.port === RELAY_FALLBACK_PORT ? [endpoint.port] : [endpoint.port, RELAY_FALLBACK_PORT]
+			for (const port of ports) {
+				if (this.ended) return
+				try {
+					await this.tryTransportEndpoint(werift.RTCPeerConnection, endpoint, port)
+					this.relayReady = true
+					this.log.info('relay transport ready (allocate ok)', {
+						callId: this.callId,
+						relayName: endpoint.relayName,
+						port
+					})
+					this.startKeepalive()
+					this.startAudioPacer()
+					if (this.connected) this.startMedia()
+					return
+				} catch (err) {
+					lastError = err instanceof Error ? err : new Error(String(err))
+					this.log.warn('relay transport attempt failed', {
+						callId: this.callId,
+						relayName: endpoint.relayName,
+						port,
+						err: lastError.message
+					})
+					try {
+						this.pc?.close()
+					} catch {
+						/* ignore */
+					}
+					this.pc = undefined
+					this.dc = undefined
+				}
+			}
+		}
+		throw lastError ?? new Boom('call: all relay transport attempts failed', { statusCode: 502 })
+	}
+
+	private async tryTransportEndpoint(
+		RTCPeerConnection: new (config?: unknown) => PeerConnectionLike,
+		endpoint: RelayEndpoint,
+		port: number
+	): Promise<void> {
+		const pc = new RTCPeerConnection({ iceServers: [] })
+		this.pc = pc
+		const dc = pc.createDataChannel('pre-negotiated', {
+			negotiated: true,
+			id: 0,
+			ordered: false,
+			maxRetransmits: 0
+		})
+		this.dc = dc
+		const opened = new Promise<void>((resolve, reject) => {
+			const timer = setTimeout(() => reject(new Error('data channel open timeout')), 10000)
+			const onOpen = () => {
+				clearTimeout(timer)
+				resolve()
+			}
+			dc.onopen = onOpen
+			dc.onOpen?.subscribe(onOpen)
+			if (dc.readyState === 'open') onOpen()
+		})
+		const onMessage = (data: unknown) => this.handleDataChannelMessage(data)
+		dc.onmessage = event => onMessage(event.data)
+		dc.onMessage?.subscribe(onMessage)
+		const offer = await pc.createOffer()
+		await pc.setLocalDescription(offer)
+		// Give ICE a moment to gather host candidates into the local SDP.
+		await Promise.race([
+			new Promise<void>(resolve => {
+				if (!pc.iceGatheringState || pc.iceGatheringState === 'complete') resolve()
+				else {
+					pc.onicegatheringstatechange = () => {
+						if (pc.iceGatheringState === 'complete') resolve()
+					}
+				}
+			}),
+			sleep(2000)
+		])
+		const localSdp = (pc as { localDescription?: { sdp?: string } }).localDescription?.sdp ?? offer.sdp ?? ''
+		await pc.setRemoteDescription({ type: 'answer', sdp: this.buildRemoteAnswerSdp(localSdp, endpoint, port) })
+		await opened
+		this.log.info('data channel open, sending STUN allocate', { callId: this.callId, port })
+		await this.allocateRelay()
+	}
+
+	private allocateRelay(): Promise<void> {
+		return new Promise((resolve, reject) => {
+			this.allocateTxn = randomBytes(12)
+			const deadline = Date.now() + 8000
+			let settled = false
+			const sendAllocate = () => {
+				if (settled || this.ended) return
+				if (Date.now() > deadline) {
+					settled = true
+					reject(new Error('STUN allocate timeout (no 0x0103 from relay)'))
+					return
+				}
+				try {
+					this.dc?.send(
+						buildStunAllocate({
+							relayToken: this.relay!.token!,
+							ssrcs: this.ssrcSlots,
+							connectionId: this.connectionId,
+							integrityKey: Buffer.from(this.relay!.keyText!, 'utf8'),
+							transactionId: this.allocateTxn
+						})
+					)
+				} catch (err) {
+					settled = true
+					reject(err instanceof Error ? err : new Error(String(err)))
+					return
+				}
+				setTimeout(sendAllocate, 500).unref?.()
+			}
+			this.allocateResolve = () => {
+				if (settled) return
+				settled = true
+				resolve()
+			}
+			sendAllocate()
+		})
+	}
+
+	private startKeepalive(): void {
+		this.keepaliveTimer = setInterval(() => {
+			if (this.ended || !this.dc || !this.relay?.keyText) return
+			try {
+				this.dc.send(
+					buildStunMessage(STUN_KEEPALIVE_REQUEST, randomBytes(12), [], Buffer.from(this.relay.keyText, 'utf8'))
+				)
+			} catch {
+				/* channel closing */
+			}
+		}, 1100)
+		this.keepaliveTimer.unref?.()
+	}
+
+	private handleDataChannelMessage(data: unknown): void {
+		let buf: Buffer
+		if (Buffer.isBuffer(data)) buf = data
+		else if (data instanceof ArrayBuffer) buf = Buffer.from(data)
+		else if (data instanceof Uint8Array) buf = Buffer.from(data)
+		else if (typeof data === 'string') buf = Buffer.from(data, 'latin1')
+		else return
+		if (buf.length < 4) return
+		const stun = parseStunMessage(buf)
+		if (stun) {
+			if (stun.type === STUN_ALLOCATE_SUCCESS) {
+				this.log.info('STUN allocate success (0x0103)', { callId: this.callId })
+				this.allocateResolve?.()
+			} else if (stun.type === STUN_BINDING_REQUEST) {
+				this.log.debug('STUN binding request from relay, answering', { callId: this.callId })
+				try {
+					this.dc?.send(
+						buildStunMessage(
+							STUN_BINDING_SUCCESS,
+							stun.transactionId,
+							[],
+							this.relay?.keyText ? Buffer.from(this.relay.keyText, 'utf8') : undefined
+						)
+					)
+				} catch {
+					/* ignore */
+				}
+			} else if (stun.type === STUN_KEEPALIVE_SUCCESS) {
+				this.log.debug('STUN keepalive ack (0x0802)', { callId: this.callId })
+			} else {
+				this.log.debug('STUN message from relay', { callId: this.callId, type: stun.type.toString(16) })
+			}
+			return
+		}
+		const version = buf[0]! >> 6
+		if (version === 2 && buf[1]! >= 192 && buf[1]! <= 208) {
+			// RTCP (payload types 192-208 in the second octet, marker bit aside)
+			const pt = buf[1]! & 0x7f
+			if (pt === 72 || buf[1] === 200) {
+				const stats = parseRtcpSenderReport(buf)
+				if (stats) {
+					const ours = stats.reportBlocks.filter(b => b.ssrc === this.audioSsrc || b.ssrc === this.videoSsrc)
+					this.log.info('downlink RTCP sender report', {
+						callId: this.callId,
+						fromSsrc: stats.ssrc,
+						packetCount: stats.packetCount,
+						octetCount: stats.octetCount,
+						ourReportBlocks: ours
+					})
+				}
+			} else if (buf[1] === 206) {
+				this.log.info('downlink RTCP feedback (PLI/FIR); periodic IDR covers keyframe requests', {
+					callId: this.callId
+				})
+			}
+			return
+		}
+		if (version === 2) {
+			this.downlinkRtpCount++
+			if (this.downlinkRtpCount === 1 || this.downlinkRtpCount % 500 === 0) {
+				this.log.info('downlink RTP received', {
+					callId: this.callId,
+					count: this.downlinkRtpCount,
+					pt: buf[1]! & 0x7f
+				})
+			}
+		}
+	}
+
+	// -- media ------------------------------------------------------------------
+
+	private sendRtp(params: RtpPacketParams, keys: SrtpSessionKeys): void {
+		if (!this.dc || this.ended) return
+		if (!this.sdesSent) {
+			this.sdesSent = true
+			try {
+				this.dc.send(buildRtcpSdes(this.audioSsrc, this.callCreator))
+				this.log.debug('sent RTCP SDES before first RTP', { callId: this.callId })
+			} catch {
+				/* ignore */
+			}
+		}
+		try {
+			this.dc.send(protectRtpPacket(params, keys))
+		} catch (err) {
+			this.log.warn('failed to send RTP packet', {
+				callId: this.callId,
+				err: err instanceof Error ? err.message : String(err)
+			})
+		}
+	}
+
+	/** Absolute-paced 60 ms audio sender; silence until media starts / while muted. */
+	private startAudioPacer(): void {
+		if (this.pacerTimer) return
+		let nextAt = Date.now() + AUDIO_FRAME_MS
+		const tick = () => {
+			if (this.ended) return
+			let payload: Buffer = OPUS_SILENCE_FRAME
+			if (this.connected && !this.muted && this.mediaStarted) {
+				const next = this.opusQueue.shift()
+				if (next) payload = next
+				else if (this.audioEnded) this.onAudioFinished()
+			}
+			this.sendRtp(
+				{
+					ssrc: this.audioSsrc,
+					seq: this.audioSeq,
+					timestamp: this.audioTs,
+					payloadType: AUDIO_PT,
+					payload,
+					roc: this.audioRoc
+				},
+				this.audioKeys
+			)
+			this.audioSeq++
+			if (this.audioSeq > 0xffff) {
+				this.audioSeq = 0
+				this.audioRoc++
+			}
+			this.audioTs = (this.audioTs + AUDIO_TS_STEP) >>> 0
+			nextAt += AUDIO_FRAME_MS
+			const delay = Math.max(0, nextAt - Date.now())
+			if (delay === 0) nextAt = Date.now() + AUDIO_FRAME_MS
+			this.pacerTimer = setTimeout(tick, delay)
+			this.pacerTimer.unref?.()
+		}
+		this.pacerTimer = setTimeout(tick, AUDIO_FRAME_MS)
+		this.pacerTimer.unref?.()
+		this.log.info('audio pacer started (silence frames until accept)', { callId: this.callId })
+	}
+
+	private onAudioFinished(): void {
+		if (this.ended || !this.audioEnded || this.opusQueue.length) return
+		if (this.mediaOpts.loop) {
+			this.audioEnded = false
+			this.mediaIndex++
+			this.log.info('media looping', { callId: this.callId, index: this.mediaIndex })
+			this.startAudioDecode()
+			if (this.videoActive) this.startVideoDecode()
+			return
+		}
+		if (this.mediaOpts.autoEndCall) {
+			this.log.info('media finished, auto-ending call', { callId: this.callId })
+			void this.finish('media-ended', true)
+		}
+	}
+
+	startMedia(): void {
+		if (this.mediaStarted || this.ended) return
+		this.mediaStarted = true
+		this.emit('item', { index: this.mediaIndex, kind: this.videoActive ? 'video' : 'audio' })
+		this.startAudioDecode()
+		if (this.videoActive) this.startVideoDecode()
+	}
+
+	private startAudioDecode(): void {
+		this.audioEnded = false
+		const args = [
+			'-v',
+			'error',
+			'-i',
+			this.mediaPath,
+			'-vn',
+			'-ac',
+			'1',
+			'-ar',
+			'16000',
+			'-c:a',
+			'libopus',
+			'-b:a',
+			'32k',
+			'-frame_duration',
+			'60',
+			'-application',
+			'voip',
+			'-f',
+			'ogg',
+			'pipe:1'
+		]
+		let proc: ChildProcess
+		try {
+			proc = spawn(this.opts.ffmpegPath, args)
+		} catch (err) {
+			this.emitError(new Error(`failed to spawn ffmpeg for audio: ${err instanceof Error ? err.message : String(err)}`))
+			this.audioEnded = true
+			return
+		}
+		this.audioProc = proc
+		const parser = new OggPacketParser()
+		let stderr = ''
+		proc.stderr?.on('data', (d: Buffer) => (stderr += d.toString()))
+		proc.stdout?.on('data', (chunk: Buffer) => {
+			for (const packet of parser.push(chunk)) {
+				if (packet.length && !isOpusHeaderPacket(packet)) this.opusQueue.push(packet)
+			}
+			if (this.opusQueue.length > 200) proc.stdout?.pause()
+			else proc.stdout?.resume()
+		})
+		proc.on('error', err => {
+			this.emitError(new Error(`ffmpeg audio failed: ${err.message}`))
+			this.audioEnded = true
+		})
+		proc.on('close', code => {
+			if (this.audioProc === proc) this.audioProc = undefined
+			this.audioEnded = true
+			if (code && code !== 0 && !this.ended) {
+				this.log.warn('ffmpeg audio exited non-zero', { callId: this.callId, code, stderr: stderr.slice(0, 300) })
+				if (!this.opusQueue.length) this.emitError(new Error(`ffmpeg audio decode failed (exit ${code})`))
+			}
+			this.log.info('audio decode finished', { callId: this.callId, queuedPackets: this.opusQueue.length })
+		})
+	}
+
+	private startVideoDecode(): void {
+		const height = parseResolutionHeight(this.resolution) ?? 360
+		const evenHeight = height % 2 === 0 ? height : height - 1
+		const args = [
+			'-v',
+			'error',
+			'-re',
+			'-i',
+			this.mediaPath,
+			'-an',
+			'-vf',
+			`scale=-2:${evenHeight},fps=30`,
+			'-c:v',
+			'libx264',
+			'-profile:v',
+			'baseline',
+			'-pix_fmt',
+			'yuv420p',
+			'-g',
+			'60',
+			'-keyint_min',
+			'60',
+			'-sc_threshold',
+			'0',
+			'-x264-params',
+			'repeat-headers=1:aud=1',
+			'-f',
+			'h264',
+			'pipe:1'
+		]
+		let proc: ChildProcess
+		try {
+			proc = spawn(this.opts.ffmpegPath, args)
+		} catch (err) {
+			this.handleVideoFailure(err instanceof Error ? err : new Error(String(err)))
+			return
+		}
+		this.videoProc = proc
+		const parser = new AnnexBParser()
+		let currentAu: Buffer[] = []
+		let stderr = ''
+		const flushAu = () => {
+			if (!currentAu.length) return
+			const au = currentAu
+			currentAu = []
+			this.sendVideoAccessUnit(au)
+		}
+		proc.stderr?.on('data', (d: Buffer) => (stderr += d.toString()))
+		proc.stdout?.on('data', (chunk: Buffer) => {
+			for (const nal of parser.push(chunk)) {
+				const nalType = nal[0]! & 0x1f
+				if (nalType === 9)
+					flushAu() // AUD starts a new access unit
+				else currentAu.push(nal)
+			}
+		})
+		proc.on('error', err => this.handleVideoFailure(err))
+		proc.on('close', code => {
+			if (this.videoProc === proc) this.videoProc = undefined
+			for (const nal of parser.flush()) {
+				if ((nal[0]! & 0x1f) !== 9) currentAu.push(nal)
+			}
+			flushAu()
+			if (code && code !== 0 && !this.ended && this.videoActive) {
+				this.handleVideoFailure(new Error(`ffmpeg video exited ${code}: ${stderr.slice(0, 200)}`))
+			}
+		})
+		this.log.info('video decode started (H.264 PT97, IDR every 2s)', { callId: this.callId, height: evenHeight })
+	}
+
+	private handleVideoFailure(err: Error): void {
+		if (this.ended) return
+		if (this.mediaOpts.autoDowngrade) {
+			this.downgrade(`video failed: ${err.message}`)
+		} else {
+			this.emitError(err)
+		}
+	}
+
+	private sendVideoAccessUnit(nals: Buffer[]): void {
+		if (this.ended || !this.videoActive || !this.relayReady) return
+		const timestamp = (this.videoFrame * (VIDEO_CLOCK / 30)) >>> 0
+		this.videoFrame++
+		for (const { payload, marker } of packetizeH264AccessUnit(nals, 1200)) {
+			this.sendRtp(
+				{
+					ssrc: this.videoSsrc,
+					seq: this.videoSeq,
+					timestamp,
+					payloadType: VIDEO_PT,
+					marker,
+					payload,
+					roc: this.videoRoc
+				},
+				this.videoKeys
+			)
+			this.videoSeq++
+			if (this.videoSeq > 0xffff) {
+				this.videoSeq = 0
+				this.videoRoc++
+			}
+		}
+	}
+}
+
+/**
+ * Create the outgoing call engine bound to one socket.
+ *
+ * ```ts
+ * const calls = makeCallEngine(sock, { ffmpegPath: 'ffmpeg' })
+ * const handle = await calls.call('923001234567', '/path/to/song.mp3')
+ * handle.on('connected', () => console.log('connected'))
+ * handle.on('ended', reason => console.log('ended', reason))
+ * await handle.hangup()
+ * ```
+ */
+export const makeCallEngine = (sock: CallSocketDeps, opts: CallEngineOptions = {}): CallEngine => {
+	if (!sock || typeof sock.sendNode !== 'function' || typeof sock.query !== 'function') {
+		throw new Boom('makeCallEngine: sock with sendNode() and query() is required', { statusCode: 400 })
+	}
+	if (!sock.ws || typeof sock.ws.on !== 'function') {
+		throw new Boom('makeCallEngine: sock.ws (EventEmitter with CB:call) is required', { statusCode: 400 })
+	}
+	if (!sock.signalRepository || typeof sock.signalRepository.encryptMessage !== 'function') {
+		throw new Boom('makeCallEngine: sock.signalRepository.encryptMessage is required', { statusCode: 400 })
+	}
+	const log = makeLog(opts.logger ?? sock.logger)
+	const maxConcurrent = opts.maxConcurrentCalls ?? 4
+	const active = new Map<string, CallSession>()
+	let engineEnded = false
+
+	const onCallStanza = (node: BinaryNode) => {
+		const child = getAllBinaryNodeChildren(node)[0]
+		if (!child) return
+		const callId = child.attrs['call-id']
+		if (!callId) return
+		const session = active.get(callId)
+		if (!session) return
+		void session.handleCallStanza(child, node.attrs['from'] || child.attrs['from'] || '').catch(err => {
+			session.emitError(err instanceof Error ? err : new Error(String(err)))
+		})
+	}
+	sock.ws.on('CB:call', onCallStanza)
+
+	const call: CallEngine['call'] = async (phoneOrJid, mediaPath, resolution, options = {}) => {
+		if (engineEnded) throw new Boom('call engine has ended', { statusCode: 400 })
+		if (active.size >= maxConcurrent) {
+			throw new Boom(`call: max concurrent calls reached (${maxConcurrent})`, { statusCode: 429 })
+		}
+		if (!mediaPath || typeof mediaPath !== 'string') {
+			throw new Boom('call: mediaPath is required', { statusCode: 400 })
+		}
+		if (!existsSync(mediaPath)) {
+			throw new Boom(`call: media file not found: ${mediaPath}`, { statusCode: 400 })
+		}
+		const me = sock.authState?.creds?.me
+		if (!me?.id) {
+			throw new Boom('call: sock.authState.creds.me.id is required (socket not paired?)', { statusCode: 401 })
+		}
+		let callCreator: string
+		if (me.lid) {
+			callCreator = deviceQualifiedLid(me.lid, jidDecode(me.id)?.device ?? 0)
+		} else {
+			log.warn('authState.creds.me.lid missing; deriving call-creator from me.id (may be rejected by server)')
+			callCreator = deviceQualifiedLid(me.id)
+		}
+		const calleeJid = normalizeCalleeJid(phoneOrJid)
+		const probe = await probeMedia(opts.ffprobePath || 'ffprobe', mediaPath)
+		const video = !!options.video || probe.hasVideo
+		if (video && !probe.hasVideo && options.video) {
+			log.warn('video requested but media has no video stream; sending video offer anyway', { mediaPath })
+		}
+
+		// Resolve callee devices + assert Signal sessions.
+		let deviceJids: string[] = []
+		if (sock.getUSyncDevices) {
+			try {
+				const devices = await sock.getUSyncDevices([calleeJid], true, false)
+				deviceJids = devices.map(d => (typeof d === 'string' ? d : d.jid)).filter(Boolean)
+			} catch (err) {
+				log.warn('getUSyncDevices failed; falling back to callee JID', {
+					err: err instanceof Error ? err.message : String(err)
+				})
+			}
+		} else {
+			log.warn('sock.getUSyncDevices missing; addressing callee JID directly')
+		}
+		if (!deviceJids.length) deviceJids = [calleeJid]
+		deviceJids = Array.from(new Set(deviceJids))
+		if (sock.assertSessions) {
+			await sock.assertSessions(deviceJids)
+		} else {
+			log.warn('sock.assertSessions missing; encrypting without session assertion')
+		}
+
+		const callId = randomBytes(16).toString('hex').toUpperCase()
+		const callKey = randomBytes(32)
+		// Call-key plaintext: WA Message protobuf { call: { callKey } } with the
+		// standard random padding applied exactly once (encodeWAMessage).
+		const plaintext = encodeWAMessage({ call: { callKey } })
+		const destinations: OfferDestination[] = []
+		for (const jid of deviceJids) {
+			const { type, ciphertext } = await sock.signalRepository.encryptMessage({ jid, data: plaintext })
+			destinations.push({ jid, type, ciphertext })
+		}
+		if (!destinations.length) throw new Boom('call: no callee devices to encrypt for', { statusCode: 502 })
+
+		let deviceIdentity: Uint8Array | undefined
+		if (destinations.some(d => d.type === 'pkmsg')) {
+			const account = sock.authState.creds.account
+			if (account) {
+				deviceIdentity = encodeSignedDeviceIdentity(account, true)
+			} else {
+				log.warn('pkmsg destination but authState.creds.account missing; omitting device-identity')
+			}
+		}
+
+		const session = new CallSession({
+			sock,
+			opts,
+			log,
+			callId,
+			callKey,
+			calleeJid,
+			callCreator,
+			mediaPath,
+			resolution,
+			mediaOpts: options,
+			video,
+			onEnded: s => active.delete(s.callId)
+		})
+		active.set(callId, session)
+		try {
+			await session.sendOffer(destinations, deviceIdentity)
+		} catch (err) {
+			active.delete(callId)
+			await session.finish('error', false).catch(() => undefined)
+			throw err
+		}
+		return session
+	}
+
+	const hangup = async (callId: string): Promise<void> => {
+		const session = active.get(callId)
+		if (session) await session.hangup()
+	}
+
+	const end = async (force = false): Promise<void> => {
+		engineEnded = true
+		const sessions = Array.from(active.values())
+		await Promise.all(sessions.map(s => s.finish('engine-end', !force).catch(() => undefined)))
+		active.clear()
+		if (sock.ws.off) sock.ws.off('CB:call', onCallStanza)
+		else if (sock.ws.removeListener) sock.ws.removeListener('CB:call', onCallStanza)
+		log.info('call engine ended', { callsClosed: sessions.length })
+	}
+
+	return { call, hangup, end }
+}

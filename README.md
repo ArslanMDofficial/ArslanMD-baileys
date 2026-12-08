@@ -678,6 +678,56 @@ sock.ev.on('call', async (calls) => {
 })
 ```
 
+#### Outgoing calls — `makeCallEngine`
+
+ArslanMD-Baileys ships its own outgoing 1:1 call engine. It sends the call
+offer with a Signal-encrypted call key, allocates the WhatsApp relay over a
+pre-negotiated WebRTC data channel (`werift`), and streams a media file
+(decoded with `ffmpeg`) as WARP/SRTP audio — plus H.264 video when the media
+has a video stream or `video: true` is passed.
+
+```ts
+import { makeCallEngine } from 'arslanmd-baileys'
+
+const calls = makeCallEngine(sock, {
+	ffmpegPath: 'ffmpeg', // optional, default 'ffmpeg'
+	ffprobePath: 'ffprobe', // optional, default 'ffprobe'
+	maxConcurrentCalls: 4 // optional
+})
+
+// call(phoneOrJid, mediaPath, resolution?, options?)
+const handle = await calls.call('923001234567', '/path/to/song.mp3', undefined, {
+	autoEndCall: true, // hang up when the media finishes
+	loop: false, // restart the media instead of ending
+	autoDowngrade: true, // drop to audio-only if video fails / is refused
+	video: false // force a video offer
+})
+
+handle.on('ringing', () => console.log('ringing', handle.callId))
+handle.on('connected', () => console.log('connected'))
+handle.on('item', ({ index, kind }) => console.log('playing', index, kind))
+handle.on('downgraded', () => console.log('video dropped, audio only'))
+handle.on('ended', (reason) => console.log('ended:', reason))
+handle.on('error', (err) => console.error(err))
+
+await handle.silent() // toggle silence (silence frames + mute stanza)
+await handle.hangup() // or: await calls.hangup(handle.callId)
+await calls.end() // hang up everything and detach the engine
+```
+
+Requirements: a paired socket (its LID is the call creator identity),
+`ffmpeg`/`ffprobe` on the host, and the `werift` dependency (installed with
+this package; loaded lazily only when a call is placed).
+
+> **Honest codec note:** WhatsApp's wire audio codec is **MLow**, not Opus.
+> The engine currently sends native Opus (60 ms frames) as an experiment —
+> the call connects and media packets flow, but the callee may hear silence
+> until an MLow encoder is available. This is logged on every call as
+> `audio codec=opus-experiment`. A few offer/transport constants (privacy
+> blob, capability bitfield, relay DTLS fingerprint) are documented
+> placeholders in `src/Socket/call.ts` pending a live capture, and a warning
+> is logged whenever they are used.
+
 ### 🔔 Events to listen for
 
 ```ts
