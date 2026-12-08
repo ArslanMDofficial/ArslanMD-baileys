@@ -86,12 +86,14 @@ export type ParsedStun = {
 export declare const parseStunMessage: (buf: Buffer) => ParsedStun | undefined;
 /** Verify MESSAGE-INTEGRITY of a received STUN message (best-effort diagnostics). */
 export declare const verifyStunIntegrity: (buf: Buffer, key: Buffer) => boolean;
-/**
- * STREAM-SUBSCRIPTION value: protobuf with 9 SSRC slots. Each slot is
- * field 1, wire type 5 (fixed32), little-endian SSRC, repeated 9 times.
- * (Slot layout is our best reading of the public protocol notes.)
- */
 export declare const buildStreamSubscription: (ssrcs: number[]) => Buffer;
+/**
+ * CONNECTION-ID for allocate: relay <conn_id> when present, else derived
+ * from the endpoint IPv4 address/port as an XOR-mapped address
+ * (00 01 || BE16(port XOR 0x2112) || BE32(ipv4 XOR 0x2112A442)).
+ * The ack port is used, not the connect-port remap.
+ */
+export declare const deriveConnectionId: (endpoint: RelayEndpoint, relayConnId?: Buffer) => Buffer;
 export type AllocateParams = {
     relayToken: Buffer;
     ssrcs: number[];
@@ -109,7 +111,10 @@ export type RelayEndpoint = {
     authTokenId?: string;
     isFna?: boolean;
     protocol?: number;
+    c2rRtt?: number;
     ipv6: boolean;
+    /** Verbatim packed address bytes from <te2>, echoed in relaylatency. */
+    rawAddress?: Buffer;
     /** Endpoint-specific relay token selected by token_id. Never logged. */
     token?: Buffer;
     /** Endpoint-specific auth token selected by auth_token_id. Never logged. */
@@ -124,6 +129,7 @@ export type RelayInfo = {
     /** Decoded relay key bytes; ICE pwd is base64 of these. Never logged. */
     keyBytes?: Buffer;
     hbhKey?: Buffer;
+    connId?: Buffer;
     endpoints: RelayEndpoint[];
     relayNames: string[];
     tokenCount: number;

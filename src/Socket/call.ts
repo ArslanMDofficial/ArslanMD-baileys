@@ -344,19 +344,63 @@ export const verifyStunIntegrity = (buf: Buffer, key: Buffer): boolean => {
 }
 
 /**
- * STREAM-SUBSCRIPTION value: protobuf with 9 SSRC slots. Each slot is
- * field 1, wire type 5 (fixed32), little-endian SSRC, repeated 9 times.
- * (Slot layout is our best reading of the public protocol notes.)
+ * STREAM-SUBSCRIPTION value: protobuf, 9 entries in (participant, stream)
+ * order (0,0) (0,1) (0,2) (1,0) ... Each entry is field 1, wire type 2,
+ * whose payload carries participant (field 1 varint, omitted when 0),
+ * stream (field 2 varint, omitted when 0) and SSRC (field 3 varint,
+ * always). Public protocol reference; 96 bytes for typical SSRCs.
  */
+const encodeVarint = (value: number): Buffer => {
+	const bytes: number[] = []
+	let v = value >>> 0
+	do {
+		let byte = v & 0x7f
+		v >>>= 7
+		if (v) byte |= 0x80
+		bytes.push(byte)
+	} while (v)
+	return Buffer.from(bytes)
+}
+
 export const buildStreamSubscription = (ssrcs: number[]): Buffer => {
 	const parts: Buffer[] = []
-	for (let slot = 0; slot < 9; slot++) {
-		const entry = Buffer.alloc(5)
-		entry[0] = 0x0d // field 1, fixed32
-		entry.writeUInt32LE((ssrcs[slot] ?? 0) >>> 0, 1)
-		parts.push(entry)
+	for (let i = 0; i < 9; i++) {
+		const participant = Math.floor(i / 3)
+		const stream = i % 3
+		const inner: Buffer[] = []
+		if (participant) inner.push(Buffer.from([0x08]), encodeVarint(participant))
+		if (stream) inner.push(Buffer.from([0x10]), encodeVarint(stream))
+		inner.push(Buffer.from([0x18]), encodeVarint((ssrcs[i] ?? 0) >>> 0))
+		const payload = Buffer.concat(inner)
+		parts.push(Buffer.from([0x0a]), encodeVarint(payload.length), payload)
 	}
 	return Buffer.concat(parts)
+}
+
+/**
+ * CONNECTION-ID for allocate: relay <conn_id> when present, else derived
+ * from the endpoint IPv4 address/port as an XOR-mapped address
+ * (00 01 || BE16(port XOR 0x2112) || BE32(ipv4 XOR 0x2112A442)).
+ * The ack port is used, not the connect-port remap.
+ */
+export const deriveConnectionId = (endpoint: RelayEndpoint, relayConnId?: Buffer): Buffer => {
+	if (relayConnId?.length === 8) return Buffer.from(relayConnId)
+	const out = Buffer.alloc(8)
+	out[0] = 0x00
+	out[1] = 0x01
+	out.writeUInt16BE((endpoint.port ^ 0x2112) & 0xffff, 2)
+	const octets = endpoint.ip.split('.').map(part => Number(part) & 0xff)
+	if (octets.length === 4 && !endpoint.ipv6) {
+		const ip = ((octets[0]! << 24) | (octets[1]! << 16) | (octets[2]! << 8) | octets[3]!) >>> 0
+		out.writeUInt32BE((ip ^ STUN_MAGIC) >>> 0, 4)
+	} else {
+		// Non-IPv4 fallback per public reference shape.
+		out.writeUInt16BE(0x2c84, 2)
+		let hash = 0
+		for (const ch of `${endpoint.ip}:${endpoint.port}`) hash = ((hash * 31) + ch.charCodeAt(0)) >>> 0
+		out.writeUInt32BE(hash, 4)
+	}
+	return out
 }
 
 export type AllocateParams = {
@@ -392,7 +436,10 @@ export type RelayEndpoint = {
 	authTokenId?: string
 	isFna?: boolean
 	protocol?: number
+	c2rRtt?: number
 	ipv6: boolean
+	/** Verbatim packed address bytes from <te2>, echoed in relaylatency. */
+	rawAddress?: Buffer
 	/** Endpoint-specific relay token selected by token_id. Never logged. */
 	token?: Buffer
 	/** Endpoint-specific auth token selected by auth_token_id. Never logged. */
@@ -408,6 +455,7 @@ export type RelayInfo = {
 	/** Decoded relay key bytes; ICE pwd is base64 of these. Never logged. */
 	keyBytes?: Buffer
 	hbhKey?: Buffer
+	connId?: Buffer
 	endpoints: RelayEndpoint[]
 	relayNames: string[]
 	tokenCount: number
@@ -494,7 +542,8 @@ export const parseRelayEndpoint = (content: Buffer, attrs: Record<string, string
 		tokenId: attrs['token_id'] || attrs['token-id'],
 		authTokenId: attrs['auth_token_id'] || attrs['auth-token-id'],
 		isFna: attrs['is_fna'] === '1' || attrs['is-fna'] === '1',
-		protocol: attrs['protocol'] !== undefined ? Number(attrs['protocol']) : undefined
+		protocol: attrs['protocol'] !== undefined ? Number(attrs['protocol']) : undefined,
+		c2rRtt: attrs['c2r_rtt'] !== undefined ? Number(attrs['c2r_rtt']) : undefined
 	}
 	if (content.length === 6) {
 		return {
@@ -555,6 +604,7 @@ export const parseRelayInfo = (root: BinaryNode | undefined): RelayInfo | undefi
 			? parseRelayEndpoint(content, teNode.attrs)
 			: parseRelayEndpoint(Buffer.alloc(0), teNode.attrs)
 		if (endpoint && endpoint.port > 0) {
+			if (content?.length === 6 || content?.length === 18) endpoint.rawAddress = Buffer.from(content)
 			endpoint.token = tokenTable.get(endpoint.tokenId ?? '0') ?? tokenTable.values().next().value
 			endpoint.authToken = authTokenTable.get(endpoint.authTokenId ?? '0') ?? authTokenTable.values().next().value
 			endpoints.push(endpoint)
@@ -569,6 +619,7 @@ export const parseRelayInfo = (root: BinaryNode | undefined): RelayInfo | undefi
 		keyText: keyTextRaw || undefined,
 		keyBytes,
 		hbhKey: childBuf('hbh_key') ?? childBuf('hbh-key'),
+		connId: childBuf('conn_id') ?? childBuf('conn-id'),
 		endpoints,
 		relayNames,
 		tokenCount: tokenTable.size,
@@ -902,7 +953,18 @@ type PeerConnectionLike = {
 	close: () => void
 	localDescription?: { type: string; sdp: string } | null
 	iceGatheringState?: string
+	iceConnectionState?: string
+	connectionState?: string
+	signalingState?: string
+	dtlsTransports?: Array<{ state?: string }>
+	iceTransports?: Array<{ state?: string }>
 	onicegatheringstatechange?: (() => void) | null
+	oniceconnectionstatechange?: (() => void) | null
+	onconnectionstatechange?: (() => void) | null
+	onsignalingstatechange?: (() => void) | null
+	iceConnectionStateChange?: { subscribe: (cb: (state: string) => void) => void }
+	connectionStateChange?: { subscribe: (cb: (state: string) => void) => void }
+	signalingStateChange?: { subscribe: (cb: (state: string) => void) => void }
 }
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
@@ -937,11 +999,13 @@ class CallSession extends EventEmitter implements CallHandle {
 	private audioSsrc: number
 	private videoSsrc: number
 	private ssrcSlots: number[]
-	private connectionId: Buffer
+	private destinationJids: string[] = []
+	private transportAttempts: Array<{ pc: PeerConnectionLike; dc: DataChannelLike }> = []
+	private winningEndpoint?: RelayEndpoint
+	private winningPort?: number
 
 	private pc?: PeerConnectionLike
 	private dc?: DataChannelLike
-	private allocateTxn?: Buffer
 	private allocateResolve?: () => void
 	private keepaliveTimer?: NodeJS.Timeout
 	private pacerTimer?: NodeJS.Timeout
@@ -998,7 +1062,6 @@ class CallSession extends EventEmitter implements CallHandle {
 		this.ssrcSlots = [0, 1, 4, 2, 3, 5, 7, 8, 6].map(slot => deriveSsrc(this.callId, slot, this.callCreator))
 		this.audioSsrc = this.ssrcSlots[0]!
 		this.videoSsrc = this.ssrcSlots[1]!
-		this.connectionId = randomBytes(4)
 	}
 
 	private msgId(): string {
@@ -1018,6 +1081,7 @@ class CallSession extends EventEmitter implements CallHandle {
 	// -- signalling -----------------------------------------------------------
 
 	async sendOffer(destinations: OfferDestination[], deviceIdentity?: Uint8Array): Promise<void> {
+		this.destinationJids = destinations.map(d => d.jid)
 		this.log.warn(
 			'offer privacy/capability blobs from public protocol reference (validate live)',
 			{ callId: this.callId }
@@ -1091,6 +1155,42 @@ class CallSession extends EventEmitter implements CallHandle {
 		}
 	}
 
+	/** Merge a later relay block (transport/accept) into the ack relay. */
+	private mergeRelay(incoming: RelayInfo | undefined, source: string): boolean {
+		if (!incoming) return false
+		const beforeAuth = this.relay?.authTokenCount ?? 0
+		if (!this.relay) {
+			this.relay = incoming
+		} else {
+			// Later blocks may carry the auth_token table the ack lacked.
+			if (incoming.authTokenCount > this.relay.authTokenCount) {
+				this.relay.authToken = incoming.authToken
+				this.relay.authTokenCount = incoming.authTokenCount
+				for (const endpoint of this.relay.endpoints) {
+					const match = incoming.endpoints.find(
+						e => e.ip === endpoint.ip && e.authTokenId === endpoint.authTokenId
+					)
+					if (match?.authToken) endpoint.authToken = match.authToken
+					else if (!endpoint.authToken && incoming.authToken) endpoint.authToken = incoming.authToken
+				}
+			}
+			if (!this.relay.connId && incoming.connId) this.relay.connId = incoming.connId
+			if (!this.relay.keyText && incoming.keyText) {
+				this.relay.keyText = incoming.keyText
+				this.relay.keyBytes = incoming.keyBytes
+			}
+		}
+		this.log.info('relay info merged', {
+			callId: this.callId,
+			source,
+			endpoints: this.relay.endpoints.length,
+			tokenCount: this.relay.tokenCount,
+			authTokenCount: this.relay.authTokenCount,
+			authGained: this.relay.authTokenCount > beforeAuth
+		})
+		return this.relay.authTokenCount > beforeAuth
+	}
+
 	async handleCallStanza(child: BinaryNode, from: string): Promise<void> {
 		if (this.ended) return
 		const tag = child.tag
@@ -1103,32 +1203,38 @@ class CallSession extends EventEmitter implements CallHandle {
 			childTags: getAllBinaryNodeChildren(child).map(c => c.tag),
 			structure: describeBinaryNodeSanitized(child)
 		})
-		if (tag === 'preaccept' || tag === 'ringing') {
+		if (tag === 'relaylatency') {
+			await this.sendRelayLatency()
+		} else if (tag === 'preaccept' || tag === 'ringing') {
 			if (!this.ringing) {
 				this.ringing = true
 				this.emit('ringing')
 			}
 			await this.sendRelayLatency()
 		} else if (tag === 'transport') {
-			const relay = parseRelayInfo(child)
-			if (relay && !this.relay) {
-				this.relay = relay
-				this.log.info('relay info from transport stanza', {
-					callId: this.callId,
-					relayEndpoints: relay.endpoints.length
-				})
-				if (!this.opts.disableTransport) {
-					void this.startTransport().catch(err => {
-						const error = err instanceof Error ? err : new Error(String(err))
-						this.emitError(error)
-						void this.finish('error', true, error.message)
+			const authGained = this.mergeRelay(parseRelayInfo(child), 'transport')
+			if (!this.opts.disableTransport && (!this.transportStarted || (authGained && !this.relayReady))) {
+				// Auth material arriving late invalidates in-flight attempts
+				// that used the token-ufrag fallback; restart with real ufrag.
+				if (authGained && this.transportStarted && !this.relayReady) {
+					this.log.warn('auth_token arrived via transport stanza; restarting relay transport', {
+						callId: this.callId
 					})
+					for (const attempt of this.transportAttempts) {
+						try { attempt.pc.close() } catch { /* ignore */ }
+					}
+					this.transportAttempts = []
+					this.transportStarted = false
 				}
+				void this.startTransport().catch(err => {
+					const error = err instanceof Error ? err : new Error(String(err))
+					this.emitError(error)
+					void this.finish('error', true, error.message)
+				})
 			}
 			await this.sendRelayLatency()
 		} else if (tag === 'accept') {
-			const relay = parseRelayInfo(child)
-			if (relay && !this.relay) this.relay = relay
+			this.mergeRelay(parseRelayInfo(child), 'accept')
 			if (this.videoRequested && this.mediaOpts.autoDowngrade && !getBinaryNodeChild(child, 'video')) {
 				this.downgrade('accept stanza had no video')
 			}
@@ -1150,29 +1256,45 @@ class CallSession extends EventEmitter implements CallHandle {
 	}
 
 	private async sendRelayLatency(): Promise<void> {
+		// Public spec: one stanza per OPEN relay transport, te content is the
+		// verbatim 6-byte packed address, latency = 0x02000000 | rttMs.
+		// Without an open transport we have no measured relay; sending bogus
+		// latency=0 entries can steer the peer to a dead relay, so skip.
+		if (!this.relayReady || !this.winningEndpoint?.rawAddress) {
+			this.log.debug('skipping relaylatency (no open relay transport yet)', { callId: this.callId })
+			return
+		}
+		const endpoint = this.winningEndpoint
 		const first = !this.sentRelayLatency
 		this.sentRelayLatency = true
-		const teChildren: BinaryNode[] = (this.relay?.endpoints ?? []).slice(0, 4).map(endpoint => ({
-			tag: 'te',
-			attrs: {
-				latency: '0',
-				...(endpoint.relayName ? { relay_name: endpoint.relayName } : {})
+		const rttMs = Math.min(65535, Math.max(1, Math.round(endpoint.c2rRtt ?? 30)))
+		const children: BinaryNode[] = [
+			{
+				tag: 'te',
+				attrs: {
+					latency: String(0x02000000 | rttMs),
+					...(endpoint.relayName ? { relay_name: endpoint.relayName } : {})
+				},
+				content: Buffer.from(endpoint.rawAddress!)
 			}
-		}))
-		if (!teChildren.length) teChildren.push({ tag: 'te', attrs: { latency: '0' } })
-		const children = [...teChildren]
-		if (first) {
+		]
+		if (first && this.destinationJids.length) {
 			children.push({
 				tag: 'destination',
 				attrs: {},
-				content: [{ tag: 'to', attrs: { jid: this.calleeJid } }]
+				content: this.destinationJids.map(jid => ({ tag: 'to', attrs: { jid } }))
 			})
 		}
 		try {
 			await this.sock.sendNode(
 				buildCallChildNode(this.calleeJid, this.msgId(), 'relaylatency', this.callId, this.callCreator, {}, children)
 			)
-			this.log.debug('sent relaylatency', { callId: this.callId, first })
+			this.log.info('sent relaylatency', {
+				callId: this.callId,
+				first,
+				relayName: endpoint.relayName,
+				rttMs
+			})
 		} catch (err) {
 			this.log.warn('failed to send relaylatency', {
 				callId: this.callId,
@@ -1233,6 +1355,10 @@ class CallSession extends EventEmitter implements CallHandle {
 		} catch {
 			/* ignore */
 		}
+		for (const attempt of this.transportAttempts) {
+			try { attempt.pc.close() } catch { /* ignore */ }
+		}
+		this.transportAttempts = []
 		if (sendTerminate) {
 			try {
 				let terminateTimer: NodeJS.Timeout | undefined
@@ -1274,7 +1400,9 @@ class CallSession extends EventEmitter implements CallHandle {
 	private buildRemoteAnswerSdp(localSdp: string, endpoint: RelayEndpoint, port: number): string {
 		const authToken = endpoint.authToken ?? this.relay?.authToken ?? endpoint.token ?? this.relay?.token ?? Buffer.alloc(0)
 		const ufrag = authToken.toString('base64')
-		const pwd = this.relay?.keyBytes?.length ? this.relay.keyBytes.toString('base64') : (this.relay?.keyText ?? '')
+		// ICE pwd is the relay <key> TEXT verbatim (24 chars incl. padding),
+		// not a re-encoding of the decoded bytes (public protocol reference).
+		const pwd = this.relay?.keyText ?? ''
 		if (pwd.length < 22) {
 			this.log.warn('relay key is shorter than the ICE password minimum (22 chars); using it as-is', {
 				callId: this.callId,
@@ -1283,7 +1411,8 @@ class CallSession extends EventEmitter implements CallHandle {
 		}
 		// Fabricate the relay answer by copying our own offer and editing it
 		// (public protocol reference): relay is DTLS server (setup passive),
-		// ICE ufrag = base64(auth_token), pwd = relay key text, fixed relay
+		// ICE ufrag = base64(auth_token) (relay token fallback when the ack
+		// carried no auth_token), pwd = relay key text, fixed relay
 		// fingerprint, single host candidate at the relay address.
 		const lines = localSdp
 			.split(/\r\n|\n/)
@@ -1318,15 +1447,12 @@ class CallSession extends EventEmitter implements CallHandle {
 			endpoints: this.relay?.endpoints.length ?? 0,
 			tokenCount: this.relay?.tokenCount ?? 0,
 			authTokenCount: this.relay?.authTokenCount ?? 0,
-			hasKey: !!this.relay?.keyText
+			hasKey: !!this.relay?.keyText,
+			keyLength: this.relay?.keyText?.length ?? 0
 		})
 		if (!this.relay?.endpoints.length) {
 			throw new Boom('call: no relay endpoints in offer ack', { statusCode: 502 })
 		}
-		// Live acks may carry no <auth_token> table at all (observed
-		// 2026-12-08: 10 endpoints, 3 tokens, 0 auth tokens). Per the public
-		// relay spec media must still connect to a chosen endpoint rather
-		// than drop the call; ICE ufrag then falls back to the relay token.
 		const hasAuthToken = !!this.relay.authToken || this.relay.endpoints.some(endpoint => endpoint.authToken)
 		if (!hasAuthToken) {
 			this.log.warn('relay ack has no auth_token; using relay token as ICE ufrag fallback', {
@@ -1346,8 +1472,6 @@ class CallSession extends EventEmitter implements CallHandle {
 		}
 		let werift: { RTCPeerConnection: new (config?: unknown) => PeerConnectionLike }
 		try {
-			// Lazy dynamic import: werift is only needed for live calls, and a
-			// missing/broken install must not break importing the library.
 			const specifier = 'werift'
 			werift = (await import(/* @vite-ignore */ specifier)) as typeof werift
 		} catch (err) {
@@ -1357,63 +1481,94 @@ class CallSession extends EventEmitter implements CallHandle {
 			)
 		}
 		this.log.info('werift loaded for call transport', { callId: this.callId })
-		// Endpoint selection (public relay spec): outbound candidates first
-		// (non-FNA with non-zero auth_token_id), then non-FNA, then the rest;
-		// IPv4 before IPv6 and lower relay_id first within each class.
-		const endpointClass = (endpoint: RelayEndpoint) =>
-			!endpoint.isFna && endpoint.authTokenId !== undefined && endpoint.authTokenId !== '0'
-				? 0
-				: !endpoint.isFna
-					? 1
-					: 2
-		const endpoints = [...this.relay.endpoints].sort(
-			(a, b) =>
-				endpointClass(a) - endpointClass(b) ||
-				Number(a.ipv6) - Number(b.ipv6) ||
-				(a.relayId ?? 0) - (b.relayId ?? 0)
-		)
+		// Public reference: one peer connection per IPv4 relay IN PARALLEL
+		// (ack order = ascending c2r_rtt, primary first), connect port 3480
+		// in web mode regardless of the ack port (3478 only for one known
+		// edge address). Sequential 10 s attempts starve the call: edge
+		// relays may never answer while a later FNA relay would open in ~1 s.
+		const ipv4 = this.relay.endpoints.filter(endpoint => !endpoint.ipv6)
+		const pool = ipv4.length ? ipv4 : this.relay.endpoints
+		const seen = new Set<string>()
+		const endpoints = pool.filter(endpoint => {
+			if (seen.has(endpoint.ip)) return false
+			seen.add(endpoint.ip)
+			return true
+		})
+		const webPort = (endpoint: RelayEndpoint) => (endpoint.ip === '157.240.24.133' ? 3478 : RELAY_FALLBACK_PORT)
+		const waves: Array<Array<{ endpoint: RelayEndpoint; port: number }>> = [
+			endpoints.map(endpoint => ({ endpoint, port: webPort(endpoint) })),
+			endpoints
+				.filter(endpoint => endpoint.port !== webPort(endpoint))
+				.map(endpoint => ({ endpoint, port: endpoint.port })),
+			endpoints
+				.filter(endpoint => webPort(endpoint) !== 3478 && endpoint.port !== 3478)
+				.map(endpoint => ({ endpoint, port: 3478 }))
+		]
 		let lastError: Error | undefined
-		for (const endpoint of endpoints) {
-			const ports = endpoint.port === RELAY_FALLBACK_PORT ? [endpoint.port] : [endpoint.port, RELAY_FALLBACK_PORT]
-			for (const port of ports) {
-				if (this.ended) return
-				try {
+		for (let wave = 0; wave < waves.length; wave++) {
+			const attempts = waves[wave]!
+			if (!attempts.length || this.ended) continue
+			this.log.info('relay transport wave starting', {
+				callId: this.callId,
+				wave: wave + 1,
+				attempts: attempts.length,
+				ports: attempts.map(a => a.port),
+				relayNames: attempts.map(a => a.endpoint.relayName ?? null)
+			})
+			const results = await Promise.allSettled(
+				attempts.map(async ({ endpoint, port }) => {
 					this.log.info('relay transport attempt', {
 						callId: this.callId,
 						relayName: endpoint.relayName,
 						port,
+						ackPort: endpoint.port,
 						ipv6: endpoint.ipv6,
+						isFna: !!endpoint.isFna,
+						authTokenId: endpoint.authTokenId ?? null,
+						tokenId: endpoint.tokenId ?? null,
 						hasEndpointToken: !!endpoint.token,
-						hasEndpointAuthToken: !!endpoint.authToken
+						hasEndpointAuthToken: !!endpoint.authToken,
+						ufragLength: (endpoint.authToken ?? this.relay?.authToken ?? endpoint.token ?? this.relay?.token ?? Buffer.alloc(0)).toString('base64').length,
+						pwdLength: this.relay?.keyText?.length ?? 0
 					})
-					await this.tryTransportEndpoint(werift.RTCPeerConnection, endpoint, port)
-					this.relayReady = true
-					this.log.info('relay transport ready (allocate ok)', {
-						callId: this.callId,
-						relayName: endpoint.relayName,
-						port
-					})
-					this.startKeepalive()
-					this.startAudioPacer()
-					if (this.connected) this.startMedia()
-					return
-				} catch (err) {
-					lastError = err instanceof Error ? err : new Error(String(err))
-					this.log.warn('relay transport attempt failed', {
-						callId: this.callId,
-						relayName: endpoint.relayName,
-						port,
-						err: lastError.message
-					})
-					try {
-						this.pc?.close()
-					} catch {
-						/* ignore */
-					}
-					this.pc = undefined
-					this.dc = undefined
+					const opened = await this.tryTransportEndpoint(werift.RTCPeerConnection, endpoint, port)
+					return { ...opened, endpoint, port }
+				})
+			)
+			const winner = results.find(
+				(r): r is PromiseFulfilledResult<{ pc: PeerConnectionLike; dc: DataChannelLike; endpoint: RelayEndpoint; port: number }> =>
+					r.status === 'fulfilled'
+			)
+			for (const result of results) {
+				if (result.status === 'rejected') {
+					lastError = result.reason instanceof Error ? result.reason : new Error(String(result.reason))
+				} else if (result !== winner) {
+					try { result.value.pc.close() } catch { /* ignore */ }
 				}
 			}
+			if (winner && !this.ended) {
+				this.pc = winner.value.pc
+				this.dc = winner.value.dc
+				this.winningEndpoint = winner.value.endpoint
+				this.winningPort = winner.value.port
+				this.relayReady = true
+				this.log.info('relay transport ready (allocate ok)', {
+					callId: this.callId,
+					relayName: winner.value.endpoint.relayName,
+					port: winner.value.port,
+					wave: wave + 1
+				})
+				this.startKeepalive()
+				this.startAudioPacer()
+				void this.sendRelayLatency()
+				if (this.connected) this.startMedia()
+				return
+			}
+			this.log.warn('relay transport wave failed', {
+				callId: this.callId,
+				wave: wave + 1,
+				err: lastError?.message
+			})
 		}
 		throw lastError ?? new Boom('call: all relay transport attempts failed', { statusCode: 502 })
 	}
@@ -1422,18 +1577,39 @@ class CallSession extends EventEmitter implements CallHandle {
 		RTCPeerConnection: new (config?: unknown) => PeerConnectionLike,
 		endpoint: RelayEndpoint,
 		port: number
-	): Promise<void> {
+	): Promise<{ pc: PeerConnectionLike; dc: DataChannelLike }> {
 		const pc = new RTCPeerConnection({ iceServers: [] })
-		this.pc = pc
 		const dc = pc.createDataChannel('pre-negotiated', {
 			negotiated: true,
 			id: 0,
 			ordered: false,
-			maxRetransmits: 0
+			maxRetransmits: 0,
+			priority: 'high'
 		})
-		this.dc = dc
+		this.transportAttempts.push({ pc, dc })
+		const stateLog = (kind: string, state: string | undefined) =>
+			this.log.info('relay transport state', {
+				callId: this.callId,
+				relayName: endpoint.relayName,
+				port,
+				kind,
+				state: state ?? null,
+				iceConnectionState: pc.iceConnectionState ?? null,
+				connectionState: pc.connectionState ?? null,
+				signalingState: pc.signalingState ?? null,
+				dtlsState: pc.dtlsTransports?.[0]?.state ?? null,
+				dcReadyState: dc.readyState ?? null
+			})
+		try { pc.iceConnectionStateChange?.subscribe(state => stateLog('ice', state)) } catch { /* ignore */ }
+		try { pc.connectionStateChange?.subscribe(state => stateLog('connection', state)) } catch { /* ignore */ }
+		try { pc.signalingStateChange?.subscribe(state => stateLog('signaling', state)) } catch { /* ignore */ }
+		pc.oniceconnectionstatechange = () => stateLog('ice-callback', pc.iceConnectionState)
+		pc.onconnectionstatechange = () => stateLog('connection-callback', pc.connectionState)
 		const opened = new Promise<void>((resolve, reject) => {
-			const timer = setTimeout(() => reject(new Error('data channel open timeout')), 10000)
+			const timer = setTimeout(() => {
+				stateLog('dc-open-timeout', dc.readyState)
+				reject(new Error(`data channel open timeout relay=${endpoint.relayName ?? '?'} port=${port} ice=${pc.iceConnectionState ?? '?'} conn=${pc.connectionState ?? '?'} dtls=${pc.dtlsTransports?.[0]?.state ?? '?'}`))
+			}, 12000)
 			const onOpen = () => {
 				clearTimeout(timer)
 				resolve()
@@ -1442,53 +1618,65 @@ class CallSession extends EventEmitter implements CallHandle {
 			dc.onOpen?.subscribe(onOpen)
 			if (dc.readyState === 'open') onOpen()
 		})
-		const onMessage = (data: unknown) => this.handleDataChannelMessage(data)
+		const onMessage = (data: unknown) => {
+			// Only the winning channel (or a not-yet-decided attempt) feeds
+			// the session; allocate replies are matched by type, and losing
+			// attempts are closed once a winner is chosen.
+			if (!this.dc || this.dc === dc) this.handleDataChannelMessage(data)
+		}
 		dc.onmessage = event => onMessage(event.data)
 		dc.onMessage?.subscribe(onMessage)
-		this.log.info('creating werift peer connection offer', { callId: this.callId, port })
-		const offer = await pc.createOffer()
-		await pc.setLocalDescription(offer)
-		this.log.info('werift local description set', { callId: this.callId, port, iceGatheringState: pc.iceGatheringState })
-		// Give ICE a moment to gather host candidates into the local SDP.
-		await Promise.race([
-			new Promise<void>(resolve => {
-				if (!pc.iceGatheringState || pc.iceGatheringState === 'complete') resolve()
-				else {
-					pc.onicegatheringstatechange = () => {
-						if (pc.iceGatheringState === 'complete') resolve()
+		try {
+			const offer = await pc.createOffer()
+			await pc.setLocalDescription(offer)
+			await Promise.race([
+				new Promise<void>(resolve => {
+					if (!pc.iceGatheringState || pc.iceGatheringState === 'complete') resolve()
+					else {
+						pc.onicegatheringstatechange = () => {
+							if (pc.iceGatheringState === 'complete') resolve()
+						}
 					}
-				}
-			}),
-			sleep(2000)
-		])
-		const localSdp = (pc as { localDescription?: { sdp?: string } }).localDescription?.sdp ?? offer.sdp ?? ''
-		await pc.setRemoteDescription({ type: 'answer', sdp: this.buildRemoteAnswerSdp(localSdp, endpoint, port) })
-		this.log.info('werift remote relay answer set; waiting for data channel', { callId: this.callId, port })
-		await opened
-		this.log.info('data channel open, sending STUN allocate', { callId: this.callId, port })
-		await this.allocateRelay(endpoint)
+				}),
+				sleep(2000)
+			])
+			const localSdp = (pc as { localDescription?: { sdp?: string } }).localDescription?.sdp ?? offer.sdp ?? ''
+			await pc.setRemoteDescription({ type: 'answer', sdp: this.buildRemoteAnswerSdp(localSdp, endpoint, port) })
+			stateLog('remote-answer-set', pc.signalingState)
+			await opened
+			this.log.info('data channel open, sending STUN allocate', {
+				callId: this.callId,
+				relayName: endpoint.relayName,
+				port
+			})
+			await this.allocateRelay(endpoint, dc)
+			return { pc, dc }
+		} catch (err) {
+			try { pc.close() } catch { /* ignore */ }
+			throw err
+		}
 	}
 
-	private allocateRelay(endpoint: RelayEndpoint): Promise<void> {
+	private allocateRelay(endpoint: RelayEndpoint, dc: DataChannelLike): Promise<void> {
 		return new Promise((resolve, reject) => {
-			this.allocateTxn = randomBytes(12)
-			const deadline = Date.now() + 8000
+			const deadline = Date.now() + 10000
 			let settled = false
+			const connectionId = deriveConnectionId(endpoint, this.relay?.connId)
 			const sendAllocate = () => {
 				if (settled || this.ended) return
 				if (Date.now() > deadline) {
 					settled = true
-					reject(new Error('STUN allocate timeout (no 0x0103 from relay)'))
+					reject(new Error(`STUN allocate timeout (no 0x0103) relay=${endpoint.relayName ?? '?'}`))
 					return
 				}
 				try {
-					this.dc?.send(
+					dc.send(
 						buildStunAllocate({
 							relayToken: endpoint.token ?? this.relay!.token ?? endpoint.authToken ?? this.relay!.authToken!,
 							ssrcs: this.ssrcSlots,
-							connectionId: this.connectionId,
+							connectionId,
 							integrityKey: Buffer.from(this.relay!.keyText!, 'utf8'),
-							transactionId: this.allocateTxn
+							transactionId: randomBytes(12)
 						})
 					)
 				} catch (err) {
@@ -1498,7 +1686,9 @@ class CallSession extends EventEmitter implements CallHandle {
 				}
 				setTimeout(sendAllocate, 500).unref?.()
 			}
+			const previous = this.allocateResolve
 			this.allocateResolve = () => {
+				previous?.()
 				if (settled) return
 				settled = true
 				resolve()
@@ -1508,16 +1698,17 @@ class CallSession extends EventEmitter implements CallHandle {
 	}
 
 	private startKeepalive(): void {
-		this.keepaliveTimer = setInterval(() => {
-			if (this.ended || !this.dc || !this.relay?.keyText) return
+		// Keepalive is a bare 20-byte indication: no attributes, no MI.
+		const send = () => {
+			if (this.ended || !this.dc) return
 			try {
-				this.dc.send(
-					buildStunMessage(STUN_KEEPALIVE_REQUEST, randomBytes(12), [], Buffer.from(this.relay.keyText, 'utf8'))
-				)
+				this.dc.send(buildStunMessage(STUN_KEEPALIVE_REQUEST, randomBytes(12), []))
 			} catch {
 				/* channel closing */
 			}
-		}, 1100)
+		}
+		send()
+		this.keepaliveTimer = setInterval(send, 1100)
 		this.keepaliveTimer.unref?.()
 	}
 

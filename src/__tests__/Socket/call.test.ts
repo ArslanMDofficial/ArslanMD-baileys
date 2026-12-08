@@ -7,6 +7,7 @@ import {
 	buildCallOfferNode,
 	buildRtcpSdes,
 	buildStreamSubscription,
+	deriveConnectionId,
 	describeBinaryNodeSanitized,
 	buildStunAllocate,
 	deriveSsrc,
@@ -82,7 +83,7 @@ describe('call STUN', () => {
 		const parsed = parseStunMessage(msg)
 		expect(parsed?.attrs.map(a => a.type)).toEqual([0x4000, 0x4024, 0x0016, 0x0008])
 		expect(parsed?.attrs[0]?.value.toString()).toBe('relay-token-123')
-		expect(parsed?.attrs[1]?.value.length).toBe(45) // 9 slots * (tag + fixed32)
+		expect(parsed?.attrs[1]?.value.length).toBeGreaterThan(80) // nested protobuf entries, ~96 bytes typical
 		expect(parsed?.attrs[2]?.value.toString('hex')).toBe('deadbeef')
 		expect(verifyStunIntegrity(msg, Buffer.from('relay-key-text'))).toBe(true)
 		expect(verifyStunIntegrity(msg, Buffer.from('wrong-key'))).toBe(false)
@@ -91,13 +92,23 @@ describe('call STUN', () => {
 		expect(verifyStunIntegrity(tampered, Buffer.from('relay-key-text'))).toBe(false)
 	})
 
-	it('encodes 9 SSRC slots in the stream subscription', () => {
+	it('encodes 9 SSRC slots in the stream subscription (nested protobuf)', () => {
 		const sub = buildStreamSubscription([1, 2, 3])
-		expect(sub.length).toBe(45)
-		expect(sub[0]).toBe(0x0d)
-		expect(sub.readUInt32LE(1)).toBe(1)
-		expect(sub.readUInt32LE(6)).toBe(2)
-		expect(sub.readUInt32LE(41)).toBe(0)
+		// (0,0): 0a 02 18 01 ; (0,1): 0a 04 10 01 18 02 ; (0,2): 0a 04 10 02 18 03
+		expect(sub.subarray(0, 4).toString('hex')).toBe('0a021801')
+		expect(sub.subarray(4, 10).toString('hex')).toBe('0a0410011802')
+		expect(sub.subarray(10, 16).toString('hex')).toBe('0a0410021803')
+		// (1,0) entry follows with participant field
+		expect(sub[16]).toBe(0x0a)
+		expect(sub[18]).toBe(0x08)
+	})
+
+	it('derives CONNECTION-ID as XOR-mapped endpoint address', () => {
+		const endpoint = parseRelayEndpoint(Buffer.from([192, 0, 2, 10, 0x0d, 0x98]))!
+		expect(endpoint.port).toBe(3480)
+		expect(deriveConnectionId(endpoint).toString('hex')).toBe('00012c8ae112a648')
+		const explicit = Buffer.from('0102030405060708', 'hex')
+		expect(deriveConnectionId(endpoint, explicit)).toEqual(explicit)
 	})
 })
 
@@ -504,7 +515,9 @@ describe('call engine with a mock socket', () => {
 		ws.emit('CB:call', stanza('preaccept'))
 		await new Promise(r => setTimeout(r, 20))
 		expect(events).toContain('ringing')
-		expect(sentNodes.some(n => (n.content as BinaryNode[])[0]?.tag === 'relaylatency')).toBe(true)
+		// relaylatency is only sent once a relay transport is open; with
+		// transport disabled it must not be emitted on preaccept alone
+		expect(sentNodes.some(n => (n.content as BinaryNode[])[0]?.tag === 'relaylatency')).toBe(false)
 
 		ws.emit('CB:call', stanza('accept'))
 		await new Promise(r => setTimeout(r, 20))
