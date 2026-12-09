@@ -59,12 +59,13 @@ export const OPUS_SILENCE_FRAME: Buffer = Buffer.from([0xf8, 0xff, 0xfe])
  * settings (16 kHz, voip) produced TOC 0xbb, which MLow reads as an
  * inactive comfort-noise frame, so the callee heard silence. Encoding at
  * 48 kHz with the low-delay application pins config 31 (TOC 0xfb) across
- * silence, speech and music. 60 ms frames were audible live but unclear
- * (receiver jitter/PLC smearing plus single-pass loudnorm pumping), so
- * the encoder now runs standard 20 ms VoIP frames at 64 kbit/s
- * constrained VBR (~160 bytes per packet, TOC 0xf8 config 31 code 0)
- * behind only a gentle high-pass. Verified locally: TOC stays 0xf8 on
- * tone, chirp, noise, speech-like, silence and mixed content.
+ * silence, speech and music. 60 ms frames (TOC 0xfb) are the proven
+ * audible shape live; 20 ms frames (TOC 0xf8, the silence-frame TOC)
+ * were sent and counted but heard as silence, so the encoder stays on
+ * 60 ms at 64 kbit/s constrained VBR behind only a gentle high-pass
+ * (single-pass loudnorm pumping was the distortion suspect and stays
+ * removed). Verified locally: TOC stays 0xfb on tone, chirp, noise,
+ * speech-like, silence and mixed content.
  */
 export const buildCallAudioEncodeArgs = (mediaPath: string): string[] => [
 	'-v',
@@ -85,7 +86,7 @@ export const buildCallAudioEncodeArgs = (mediaPath: string): string[] => [
 	'-vbr',
 	'constrained',
 	'-frame_duration',
-	'20',
+	'60',
 	'-application',
 	'lowdelay',
 	'-f',
@@ -114,8 +115,8 @@ export const opusPacketDurationMs = (packet: Buffer): number => {
 
 const AUDIO_PT = 120
 const VIDEO_PT = 97
-const AUDIO_FRAME_MS = 20
-const AUDIO_TS_STEP = 960 // 48 kHz clock * 20 ms
+const AUDIO_FRAME_MS = 60
+const AUDIO_TS_STEP = 2880 // 48 kHz clock * 60 ms
 const VIDEO_CLOCK = 90000
 const STUN_MAGIC = 0x2112a442
 const RELAY_FALLBACK_PORT = 3480
@@ -1871,28 +1872,19 @@ class CallSession extends EventEmitter implements CallHandle {
 	/** Sanitized uplink summary: counts, bytes, TOC histogram, state. No keys. */
 	private logUplinkStats(phase: string): void {
 		if (!this.uplinkPackets && phase !== 'final') return
-		this.log.info('uplink audio stats', {
-			callId: this.callId,
-			phase,
-			pt: AUDIO_PT,
-			ssrcSlot: 0,
-			packets: this.uplinkPackets,
-			silencePackets: this.uplinkSilencePackets,
-			mediaPackets: this.uplinkMediaPackets,
-			payloadBytes: this.uplinkPayloadBytes,
-			wireBytes: this.uplinkWireBytes,
-			tocCounts: Object.fromEntries(this.uplinkTocCounts),
-			decodedPacketsTotal: this.decodedPacketsTotal,
-			droppedNonStandardToc: this.droppedNonStandardToc,
-			queueDepth: this.opusQueue.length,
-			connected: this.connected,
-			muted: this.muted,
-			mediaStarted: this.mediaStarted,
-			firstMediaAfterPacerMs:
-				this.firstMediaPacketAt && this.pacerStartedAt
-					? this.firstMediaPacketAt - this.pacerStartedAt
-					: undefined
-		})
+		// One line on purpose: multi-line objects get truncated in log pulls,
+		// hiding the very values (TOC histogram, counts) needed to diagnose.
+		const toc = [...this.uplinkTocCounts.entries()].map(([k, v]) => `${k}:${v}`).join(',')
+		const firstMs =
+			this.firstMediaPacketAt && this.pacerStartedAt ? this.firstMediaPacketAt - this.pacerStartedAt : -1
+		this.log.info(
+			`uplink audio stats phase=${phase} callId=${this.callId} pt=${AUDIO_PT} ssrcSlot=0 ` +
+				`packets=${this.uplinkPackets} silence=${this.uplinkSilencePackets} media=${this.uplinkMediaPackets} ` +
+				`payloadBytes=${this.uplinkPayloadBytes} wireBytes=${this.uplinkWireBytes} toc={${toc}} ` +
+				`decoded=${this.decodedPacketsTotal} droppedNonStandardToc=${this.droppedNonStandardToc} ` +
+				`queue=${this.opusQueue.length} connected=${this.connected} muted=${this.muted} ` +
+				`mediaStarted=${this.mediaStarted} firstMediaAfterPacerMs=${firstMs}`
+		)
 	}
 
 	private sendRtp(params: RtpPacketParams, keys: SrtpSessionKeys): boolean {
@@ -1918,7 +1910,7 @@ class CallSession extends EventEmitter implements CallHandle {
 		}
 	}
 
-	/** Absolute-paced 20 ms audio sender; silence until media starts / while muted. */
+	/** Absolute-paced 60 ms audio sender; silence until media starts / while muted. */
 	private startAudioPacer(): void {
 		if (this.pacerTimer) return
 		this.pacerStartedAt = Date.now()
@@ -1929,7 +1921,7 @@ class CallSession extends EventEmitter implements CallHandle {
 			// Resuming only from the stdout data handler deadlocks: a paused
 			// stream emits no further data events, so the tail of long media
 			// was never decoded.
-			if (this.opusQueue.length < 300) this.audioProc?.stdout?.resume()
+			if (this.opusQueue.length < 100) this.audioProc?.stdout?.resume()
 			let payload: Buffer = OPUS_SILENCE_FRAME
 			let isMedia = false
 			if (this.connected && !this.muted && this.mediaStarted) {
@@ -1975,7 +1967,7 @@ class CallSession extends EventEmitter implements CallHandle {
 						queueDepth: this.opusQueue.length
 					})
 				}
-				if (this.uplinkPackets % 250 === 0) this.logUplinkStats('interval') // ~every 5 s
+				if (this.uplinkPackets % 83 === 0) this.logUplinkStats('interval') // ~every 5 s
 			}
 			this.audioSeq++
 			if (this.audioSeq > 0xffff) {
@@ -2018,7 +2010,7 @@ class CallSession extends EventEmitter implements CallHandle {
 		this.log.info('call media starting', {
 			callId: this.callId,
 			video: this.videoActive,
-			audioEncoder: 'opus 48kHz lowdelay 64k constrained-vbr 20ms highpass80',
+			audioEncoder: 'opus 48kHz lowdelay 64k constrained-vbr 60ms highpass80',
 			ffmpegPath: this.opts.ffmpegPath
 		})
 		this.emit('item', { index: this.mediaIndex, kind: this.videoActive ? 'video' : 'audio' })
@@ -2060,7 +2052,7 @@ class CallSession extends EventEmitter implements CallHandle {
 					this.opusQueue.push(OPUS_SILENCE_FRAME)
 				}
 			}
-			if (this.opusQueue.length > 600) proc.stdout?.pause()
+			if (this.opusQueue.length > 200) proc.stdout?.pause()
 			else proc.stdout?.resume()
 		})
 		proc.on('error', err => {

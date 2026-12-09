@@ -81,15 +81,15 @@ describe('call audio encoding (standard-Opus TOC routing)', () => {
 		expect(args).toContain('constrained')
 		expect(args).not.toContain('16000')
 		expect(args).not.toContain('voip')
-		// 60 ms frames + loudnorm were audible but unclear live; standard
-		// 20 ms frames at 64 kbit/s keep TOC 0xf8 (verified locally).
+		// 60 ms frames (TOC 0xfb) are the proven audible shape; 20 ms
+		// frames (TOC 0xf8) were heard as silence live. Loudnorm stays out.
 		expect(args).toContain('64k')
 		expect(args).not.toContain('24k')
 		const afIdx = args.indexOf('-af')
 		expect(args[afIdx + 1]).toContain('highpass')
 		expect(args[afIdx + 1]).not.toContain('loudnorm')
 		const frameIdx = args.indexOf('-frame_duration')
-		expect(args[frameIdx + 1]).toBe('20')
+		expect(args[frameIdx + 1]).toBe('60')
 	})
 
 	it('classifies TOC bytes by the receiver routing rule', () => {
