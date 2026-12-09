@@ -18,6 +18,17 @@ export type InternalSyncConfig = {
 	reactEmojis?: string[] | false
 }
 
+export type ViewOnceCacheConfig = {
+	/** how long a captured item stays retrievable in ms (default 5 minutes) */
+	ttlMs?: number
+	/** maximum captured items kept (default 20) */
+	maxEntries?: number
+	/** maximum total captured bytes kept (default 48 MiB) */
+	maxBytes?: number
+	/** reject a single item larger than this in bytes (default 24 MiB) */
+	maxEntryBytes?: number
+}
+
 export type CacheStore = {
 	/** get a cached key and change the stats */
 	get<T>(key: string): Promise<T> | T | undefined
@@ -159,6 +170,32 @@ export type SocketConfig = {
 	 * to `false` to disable it. Both are best-effort and never throw.
 	 */
 	internalSync?: InternalSyncConfig
+
+	/**
+	 * Pair as a browser, then auto-shift the registered session to the
+	 * Android Phone identity (`['Chrome', 'Android', '15']`) on reconnect.
+	 * WhatsApp withholds view-once media from web-class companions but
+	 * rejects fresh pairing under an Android identity; this opt-in does
+	 * both halves in the working order. Default `false`; an explicitly
+	 * configured `browser` always wins over the auto-shift.
+	 */
+	autoAndroidIdentity?: boolean
+	/**
+	 * Capture view-once media on arrival into a bounded in-memory cache,
+	 * retrievable via `sock.getViewOnce(messageId)`. `true` uses defaults
+	 * (5 min TTL, 20 entries, 48 MiB total). Default off.
+	 */
+	viewOnceCache?: boolean | ViewOnceCacheConfig
+	/**
+	 * Automatically mark incoming status posts as seen. Default `false` —
+	 * explicit opt-in only.
+	 */
+	statusAutoSeen?: boolean
+	/**
+	 * Automatically react to incoming status posts with this emoji.
+	 * Default off — explicit opt-in only; never a silent default.
+	 */
+	statusAutoReact?: string | false
 
 	makeSignalRepository: (
 		auth: SignalAuthState,

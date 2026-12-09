@@ -44,7 +44,7 @@ export declare const buildArticleCardContent: (opts: ArticleCardOptions) => {
             body: string;
             mediaType: number;
             thumbnail: Buffer<ArrayBufferLike> | undefined;
-            sourceUrl: string;
+            sourceUrl: string | undefined;
             showAdAttribution: boolean;
             renderLargerThumbnail: boolean;
         };
@@ -62,6 +62,8 @@ export declare const makeMessagesSocket: (config: SocketConfig) => {
     sendReceipt: (jid: string, participant: string | undefined, messageIds: string[], type: MessageReceiptType) => Promise<void>;
     sendReceipts: (keys: WAMessageKey[], type: MessageReceiptType) => Promise<void>;
     readMessages: (keys: WAMessageKey[]) => Promise<void>;
+    readStatus: (keys: WAMessageKey[]) => Promise<void>;
+    reactToStatus: (key: WAMessageKey, emoji: string) => Promise<WAMessage | undefined>;
     refreshMediaConn: (forceGet?: boolean) => Promise<MediaConnInfo>;
     getMediaHost: () => string;
     waUploadToServer: import("../Types/index.js").WAMediaUploadFunction;

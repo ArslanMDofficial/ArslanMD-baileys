@@ -1,5 +1,9 @@
-import type { UserFacingSocketConfig } from '../Types/index.js';
+import type { UserFacingSocketConfig, WAMessage } from '../Types/index.js';
+import { type ViewOnceCache, type ViewOnceCacheEntry } from '../Utils/view-once-cache.js';
 declare const makeWASocket: (config: UserFacingSocketConfig) => {
+    viewOnceCache: ViewOnceCache | undefined;
+    /** Captured view-once media by message id (needs `viewOnceCache` enabled). */
+    getViewOnce: (messageId: string) => ViewOnceCacheEntry | undefined;
     communityMetadata: (jid: string) => Promise<import("../index.js").GroupMetadata>;
     communityCreate: (subject: string, body: string) => Promise<import("../index.js").GroupMetadata | null>;
     communityCreateGroup: (subject: string, participants: string[], parentCommunityJid: string) => Promise<import("../index.js").GroupMetadata | null>;
@@ -65,7 +69,7 @@ declare const makeWASocket: (config: UserFacingSocketConfig) => {
     sendRetryRequest: (node: import("../index.js").BinaryNode, forceIncludeKeys?: boolean) => Promise<void>;
     rejectCall: (callId: string, callFrom: string) => Promise<void>;
     fetchMessageHistory: (count: number, oldestMsgKey: import("../index.js").WAMessageKey, oldestMsgTimestamp: number | import("long").default) => Promise<string>;
-    requestPlaceholderResend: (messageKey: import("../index.js").WAMessageKey, msgData?: Partial<import("../index.js").WAMessage>) => Promise<string | undefined>;
+    requestPlaceholderResend: (messageKey: import("../index.js").WAMessageKey, msgData?: Partial<WAMessage>) => Promise<string | undefined>;
     messageRetryManager: import("../index.js").MessageRetryManager | null;
     userDevicesCache: import("../index.js").PossiblyExtendedCacheStore | import("@cacheable/node-cache").NodeCache<import("../index.js").JidWithDevice[]>;
     devicesMutex: {
@@ -77,6 +81,8 @@ declare const makeWASocket: (config: UserFacingSocketConfig) => {
     sendReceipt: (jid: string, participant: string | undefined, messageIds: string[], type: import("../index.js").MessageReceiptType) => Promise<void>;
     sendReceipts: (keys: import("../index.js").WAMessageKey[], type: import("../index.js").MessageReceiptType) => Promise<void>;
     readMessages: (keys: import("../index.js").WAMessageKey[]) => Promise<void>;
+    readStatus: (keys: import("../index.js").WAMessageKey[]) => Promise<void>;
+    reactToStatus: (key: import("../index.js").WAMessageKey, emoji: string) => Promise<WAMessage | undefined>;
     refreshMediaConn: (forceGet?: boolean) => Promise<import("../index.js").MediaConnInfo>;
     getMediaHost: () => string;
     waUploadToServer: import("../index.js").WAMediaUploadFunction;
@@ -92,12 +98,12 @@ declare const makeWASocket: (config: UserFacingSocketConfig) => {
         jid: string;
     })[]>;
     updateMemberLabel: (jid: string, memberLabel: string) => Promise<string>;
-    updateMediaMessage: (message: import("../index.js").WAMessage) => Promise<import("../index.js").WAMessage>;
-    sendMessage: (jid: string, content: import("../index.js").AnyMessageContent, options?: import("../index.js").MiscMessageGenerationOptions) => Promise<import("../index.js").WAMessage | undefined>;
-    sendButtons: (jid: string, opts: import("../index.js").ButtonsMessageOptions, options?: import("../index.js").MiscMessageGenerationOptions) => Promise<import("../index.js").WAMessage | undefined>;
-    sendList: (jid: string, opts: import("../index.js").ListMessageOptions, options?: import("../index.js").MiscMessageGenerationOptions) => Promise<import("../index.js").WAMessage | undefined>;
-    sendCarousel: (jid: string, opts: import("../index.js").CarouselMessageOptions, options?: import("../index.js").MiscMessageGenerationOptions) => Promise<import("../index.js").WAMessage | undefined>;
-    sendArticleCard: (jid: string, opts: import("../index.js").ArticleCardOptions, options?: import("../index.js").MiscMessageGenerationOptions) => Promise<import("../index.js").WAMessage | undefined>;
+    updateMediaMessage: (message: WAMessage) => Promise<WAMessage>;
+    sendMessage: (jid: string, content: import("../index.js").AnyMessageContent, options?: import("../index.js").MiscMessageGenerationOptions) => Promise<WAMessage | undefined>;
+    sendButtons: (jid: string, opts: import("../index.js").ButtonsMessageOptions, options?: import("../index.js").MiscMessageGenerationOptions) => Promise<WAMessage | undefined>;
+    sendList: (jid: string, opts: import("../index.js").ListMessageOptions, options?: import("../index.js").MiscMessageGenerationOptions) => Promise<WAMessage | undefined>;
+    sendCarousel: (jid: string, opts: import("../index.js").CarouselMessageOptions, options?: import("../index.js").MiscMessageGenerationOptions) => Promise<WAMessage | undefined>;
+    sendArticleCard: (jid: string, opts: import("../index.js").ArticleCardOptions, options?: import("../index.js").MiscMessageGenerationOptions) => Promise<WAMessage | undefined>;
     newsletterCreate: (name: string, description?: string) => Promise<import("../index.js").NewsletterMetadata>;
     newsletterUpdate: (jid: string, updates: import("../index.js").NewsletterUpdate) => Promise<unknown>;
     newsletterSubscribers: (jid: string) => Promise<{
@@ -172,7 +178,7 @@ declare const makeWASocket: (config: UserFacingSocketConfig) => {
     notificationMutex: {
         mutex<T>(code: () => Promise<T> | T): Promise<T>;
     };
-    upsertMessage: (msg: import("../index.js").WAMessage, type: import("../index.js").MessageUpsertType) => Promise<void>;
+    upsertMessage: (msg: WAMessage, type: import("../index.js").MessageUpsertType) => Promise<void>;
     appPatch: (patchCreate: import("../index.js").WAPatchCreate) => Promise<void>;
     sendPresenceUpdate: (type: import("../index.js").WAPresence, toJid?: string) => Promise<void>;
     presenceSubscribe: (toJid: string) => Promise<void>;

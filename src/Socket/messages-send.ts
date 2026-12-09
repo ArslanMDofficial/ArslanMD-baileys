@@ -75,6 +75,7 @@ import {
 	S_WHATSAPP_NET
 } from '../WABinary'
 import { USyncQuery, USyncUser } from '../WAUSync'
+import { buildStatusReaction, buildStatusReceiptTargets, STATUS_BROADCAST_JID, statusPosterJid } from '../Utils/status-helpers'
 import { getInternalSyncReaction, resolveInternalSyncConfig } from './session-helpers'
 import { makeNewsletterSocket } from './newsletter'
 
@@ -418,6 +419,27 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 		// based on privacy settings, we have to change the read type
 		const readType = privacySettings.readreceipts === 'all' ? 'read' : 'read-self'
 		await sendReceipts(keys, readType)
+	}
+
+	/**
+	 * Mark status posts as seen. Sends a read receipt to
+	 * `status@broadcast` with each poster as participant — the shape
+	 * WhatsApp needs for the poster to see your name in their viewers.
+	 */
+	const readStatus = async (keys: WAMessageKey[]) => {
+		for (const target of buildStatusReceiptTargets(keys)) {
+			await sendReceipt(target.jid, target.participant, target.messageIds, 'read')
+		}
+	}
+
+	/**
+	 * React to a status post. The reaction goes to `status@broadcast`
+	 * with the poster in `statusJidList` so it is fanned out to them.
+	 */
+	const reactToStatus = async (key: WAMessageKey, emoji: string) => {
+		return socket.sendMessage(STATUS_BROADCAST_JID, buildStatusReaction(key, emoji), {
+			statusJidList: [statusPosterJid(key)]
+		})
 	}
 
 	/** Device info with wire JID */
@@ -1462,6 +1484,8 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 		sendReceipt,
 		sendReceipts,
 		readMessages,
+		readStatus,
+		reactToStatus,
 		refreshMediaConn,
 		// Function (not getter) so the spread in chats.ts preserves the live closure binding.
 		getMediaHost: () => mediaHost,

@@ -19,4 +19,7 @@ export * from './browser-utils.js';
 export * from './companion-reg-client-utils.js';
 export * from './identity-change-handler.js';
 export * from './stanza-ack.js';
+export * from './auto-android-identity.js';
+export * from './view-once-cache.js';
+export * from './status-helpers.js';
 //# sourceMappingURL=index.d.ts.map

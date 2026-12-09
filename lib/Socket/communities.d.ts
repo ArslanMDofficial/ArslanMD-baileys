@@ -90,6 +90,8 @@ export declare const makeCommunitiesSocket: (config: SocketConfig) => {
     sendReceipt: (jid: string, participant: string | undefined, messageIds: string[], type: import("../Types/index.js").MessageReceiptType) => Promise<void>;
     sendReceipts: (keys: WAMessageKey[], type: import("../Types/index.js").MessageReceiptType) => Promise<void>;
     readMessages: (keys: WAMessageKey[]) => Promise<void>;
+    readStatus: (keys: WAMessageKey[]) => Promise<void>;
+    reactToStatus: (key: WAMessageKey, emoji: string) => Promise<import("../Types/index.js").WAMessage | undefined>;
     refreshMediaConn: (forceGet?: boolean) => Promise<import("../Types/index.js").MediaConnInfo>;
     getMediaHost: () => string;
     waUploadToServer: import("../Types/index.js").WAMediaUploadFunction;

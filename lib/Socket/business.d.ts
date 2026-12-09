@@ -35,6 +35,8 @@ export declare const makeBusinessSocket: (config: SocketConfig) => {
     sendReceipt: (jid: string, participant: string | undefined, messageIds: string[], type: import("../index.js").MessageReceiptType) => Promise<void>;
     sendReceipts: (keys: import("../index.js").WAMessageKey[], type: import("../index.js").MessageReceiptType) => Promise<void>;
     readMessages: (keys: import("../index.js").WAMessageKey[]) => Promise<void>;
+    readStatus: (keys: import("../index.js").WAMessageKey[]) => Promise<void>;
+    reactToStatus: (key: import("../index.js").WAMessageKey, emoji: string) => Promise<import("../index.js").WAMessage | undefined>;
     refreshMediaConn: (forceGet?: boolean) => Promise<import("../index.js").MediaConnInfo>;
     getMediaHost: () => string;
     waUploadToServer: import("../index.js").WAMediaUploadFunction;

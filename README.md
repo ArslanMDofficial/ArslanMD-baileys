@@ -361,7 +361,7 @@ await sock.sendArticleCard('923001234567@s.whatsapp.net', {
 | `title` | `string` | — | Card title (defaults to bot name) |
 | `body` | `string` | ✅ | Card body / preview text |
 | `thumbnail` | `Buffer` | — | Card thumbnail |
-| `sourceUrl` | `string` | — | URL the preview links to (only set when you provide it; omitted otherwise) |
+| `sourceUrl` | `string` | — | URL the preview links to (**no default link** — only set when you provide it; omitted otherwise) |
 | `botName` | `string` | — | Name shown as the card title (defaults to `ᴀʀꜱʟᴀɴ-ᴍᴅ`) |
 
 > **Rendering:** in `@lid` chats WhatsApp never renders interactive messages (live-verified), so
@@ -746,31 +746,59 @@ sock.ev.on('creds.update', saveCreds) // always save credentials
 
 ---
 
-## 📱 Android Phone Identity — `Browsers.androidPhone()`
+## 📱 Automatic Android Identity — `autoAndroidIdentity`
 
-Stock Baileys `rc14` has **no Android-phone browser entry**. ArslanMD-Baileys restores it:
+**The problem:** WhatsApp treats the companion identity as a trust signal. A web/Safari-class
+companion is **not sent view-once media** — WhatsApp withholds it server-side, so no download
+strategy can recover it. The Android Phone identity is the one WhatsApp delivers view-once media
+to. But fresh pairing (pairing code *and* QR) under an Android identity fails with
+"Couldn't link device".
+
+**The fix:** pair as a browser, then reconnect the registered session as an Android phone.
+`autoAndroidIdentity: true` does both halves automatically — unregistered sessions pair with a
+browser identity (pairing code + QR keep working), and once `creds.me` exists the next
+connection uses `['Chrome', 'Android', '15']`. It is **opt-in** (default `false`, existing
+pairing behaviour unchanged), and an explicitly configured `browser` always wins over the shift.
+
+```ts
+import makeWASocket, { useMultiFileAuthState } from 'arslanmd-baileys'
+
+const { state, saveCreds } = await useMultiFileAuthState('auth_info')
+
+const sock = makeWASocket({
+	auth: state,
+	autoAndroidIdentity: true, // pair as browser → auto-shift to Android Phone
+	viewOnceCache: true,       // capture view-once media on arrival (below)
+	statusAutoSeen: true,      // mark status posts seen (below)
+	statusAutoReact: '❤️'     // react to status posts (below)
+})
+sock.ev.on('creds.update', saveCreds)
+
+// First run (unregistered): pairing code works as usual
+if (!sock.authState.creds.registered) {
+	const code = await sock.requestPairingCode('923001234567')
+	console.log('Pairing code:', code)
+}
+// After pairing, reconnect (your normal restart/reconnect flow) —
+// the registered session now connects as Android Phone automatically.
+```
+
+### Manual identity — `Browsers.androidPhone()`
+
+Stock Baileys `rc14` has **no Android-phone browser entry**. ArslanMD-Baileys restores it for
+anyone who wants to manage the identity themselves:
 
 ```ts
 import { Browsers } from 'arslanmd-baileys'
 
 Browsers.androidPhone('Chrome')   // → ['Chrome', 'Android', '15']
 Browsers.androidPhone('Firefox')  // → ['Firefox', 'Android', '15']
-```
 
-Use it as the socket browser:
-
-```ts
 const sock = makeWASocket({
 	auth: state,
-	browser: Browsers.androidPhone('Chrome')
+	browser: Browsers.androidPhone('Chrome') // explicit browser wins over autoAndroidIdentity
 })
 ```
-
-**Why it matters:** WhatsApp treats the companion identity as a trust signal. A web/Safari-class
-companion is **not sent view-once media** — WhatsApp withholds it server-side, so no download
-strategy can recover it. The Android Phone identity is the one WhatsApp delivers view-once media
-to. Pair on Safari (pairing under an Android identity fails with "Couldn't link device"), then
-connect as Android Phone.
 
 Other identities are available too:
 
@@ -784,54 +812,96 @@ Browsers.appropriate('Chrome') // → your OS & release, auto-detected
 
 ---
 
-## 👁️ View-Once Support
+## 👁️ View-Once Cache — `viewOnceCache` + `getViewOnce()`
 
-There is no separate view-once API to call — view-once is a **delivery** problem, and this library
-solves it at the identity layer:
-
-1. Connect with `Browsers.androidPhone('Chrome')`.
-2. WhatsApp delivers view-once media to the socket (instead of withholding it).
-3. Download it with the stock helpers — `downloadMediaMessage(msg, 'buffer', {}, { reuploadRequest })`
-   or `downloadContentFromMessage(mediaNode, type)`.
+View-once is a **delivery + timing** problem: WhatsApp withholds the media from web-class
+companions (fixed by `autoAndroidIdentity` above), and quoted copies arrive with the media key
+stripped, so a reply-time download usually fails. The reliable path is downloading **on
+arrival** — `viewOnceCache: true` does exactly that, into a bounded in-memory cache
+(defaults: 5-minute TTL, 20 entries, 48 MiB total, 24 MiB per item, swept every minute).
 
 ```ts
-import { downloadMediaMessage } from 'arslanmd-baileys'
+const sock = makeWASocket({
+	auth: state,
+	autoAndroidIdentity: true,
+	viewOnceCache: true // or { ttlMs: 10 * 60_000, maxEntries: 50 }
+})
 
+// Later — e.g. when someone replies to the view-once message with a command:
 sock.ev.on('messages.upsert', async ({ messages }) => {
-	const msg = messages[0]
-	const inner = msg.message?.viewOnceMessageV2?.message
-		|| msg.message?.viewOnceMessage?.message
-	if (!inner) return
+	for (const msg of messages) {
+		const quotedId =
+			msg.message?.extendedTextMessage?.contextInfo?.stanzaId
+		if (!quotedId) continue
 
-	const buffer = await downloadMediaMessage(
-		msg,
-		'buffer',
-		{},
-		{ logger, reuploadRequest: sock.updateMediaMessage.bind(sock) }
-	)
-	// `buffer` is the recovered photo / video / voice note
+		const captured = sock.getViewOnce(quotedId)
+		if (captured) {
+			// captured.buffer, captured.mediaType ('image' | 'video' | ...),
+			// captured.mimetype, captured.caption, captured.key
+			await sock.sendMessage(msg.key.remoteJid!, {
+				image: captured.buffer,
+				caption: captured.caption
+			})
+		}
+	}
 })
 ```
 
-> **Tip:** cache view-once media **on arrival** (in `messages.upsert`). Quoted view-once messages
-> are stripped copies — WhatsApp removes the media key — so a reply-time download usually fails.
-> The arrival cache is the reliable path.
+You can also attach the cache yourself, or check a message directly:
+
+```ts
+import { attachViewOnceCache, isViewOnceMessage } from 'arslanmd-baileys'
+
+const cache = attachViewOnceCache(sock, { ttlMs: 5 * 60_000 })
+const entry = cache.get(messageId)
+
+if (isViewOnceMessage(msg)) { /* view-once wrapper present */ }
+```
+
+> **Honest limits:** media sent before pairing, before the Android shift, while the socket was
+> offline, or withheld server-side from a web identity never reaches the cache and **cannot be
+> recovered**. Capture happens for messages the socket actually receives.
 
 ---
 
-## ✅ Status Seen / React
+## ✅ Status Seen / React — `readStatus()` + `reactToStatus()`
 
-Status seen and status react use the **stock Baileys paths** — no custom API was invented, because
-none is needed:
+A status "seen" is a read receipt addressed to `status@broadcast` with the **poster as
+participant** — without the participant, WhatsApp drops it and the poster never sees your name.
+A status reaction must go to `status@broadcast` with the poster in `statusJidList`. Both
+helpers wire those shapes for you:
 
 ```ts
-// Mark a status as seen (sends the receipt)
-await sock.readMessages([statusMessageKey])
+sock.ev.on('messages.upsert', async ({ messages }) => {
+	for (const msg of messages) {
+		if (msg.key.remoteJid !== 'status@broadcast' || msg.key.fromMe) continue
 
-// React to a status
-await sock.sendMessage(statusJid, {
-	react: { text: '❤️', key: statusMessageKey }
+		await sock.readStatus([msg.key])          // mark seen (poster sees you)
+		await sock.reactToStatus(msg.key, '❤️')   // react to the status
+	}
 })
+```
+
+Or let the socket do it automatically — both hooks are **off by default** and only run when
+you explicitly opt in (auto-reacting to everyone's status is never a silent default):
+
+```ts
+const sock = makeWASocket({
+	auth: state,
+	autoAndroidIdentity: true,
+	statusAutoSeen: true,     // every incoming status is marked seen
+	statusAutoReact: '❤️'    // every incoming status gets this reaction
+})
+```
+
+Pure helpers are exported too, for building/testing the stanza shapes yourself:
+
+```ts
+import {
+	buildStatusReceiptTargets, // keys → [{ jid, participant, messageIds }]
+	buildStatusReaction,       // (key, emoji) → { react: { text, key } }
+	isStatusMessage
+} from 'arslanmd-baileys'
 ```
 
 > **Note:** there is no `sendStatusMention` in Baileys `rc14` — it does not exist upstream, so this
@@ -870,8 +940,14 @@ verified live — not guesses:
 | `sendList` | `sock.sendList(jid, opts, options?)` | Tap-to-select picker (`single_select`) |
 | `sendCarousel` | `sock.sendCarousel(jid, opts, options?)` | Swipeable interactive cards |
 | `sendArticleCard` | `sock.sendArticleCard(jid, opts, options?)` | Link-preview article card, never throws |
+| `readStatus` | `sock.readStatus(keys)` | Mark status posts seen (receipt to `status@broadcast` + poster participant) |
+| `reactToStatus` | `sock.reactToStatus(key, emoji)` | React to a status post (poster in `statusJidList`) |
+| `getViewOnce` | `sock.getViewOnce(messageId)` | Captured view-once media (needs `viewOnceCache: true`) |
 
-All four return the sent `WAMessage` (or `undefined` for `sendArticleCard` if every fallback
+Socket config also accepts `autoAndroidIdentity`, `viewOnceCache`, `statusAutoSeen` and
+`statusAutoReact` (all opt-in, default off — see the sections above).
+
+The send helpers return the sent `WAMessage` (or `undefined` for `sendArticleCard` if every fallback
 failed). All accept the standard `MiscMessageGenerationOptions` as the last argument
 (`quoted`, `ephemeralExpiration`, etc.).
 
@@ -928,8 +1004,9 @@ yarn lint        # tsc + ESLint — must be 0 errors
 yarn build       # compile to lib/
 ```
 
-**445/445 tests pass.** New ArslanMD features are covered by unit tests in `src/__tests__/` —
-button/list/carousel/article content builders, `Browsers.androidPhone`, and the socket helpers.
+**483/483 tests pass.** New ArslanMD features are covered by unit tests in `src/__tests__/` —
+button/list/carousel/article content builders, `Browsers.androidPhone`, automatic Android identity,
+view-once cache, status seen/react helpers, and the socket helpers.
 
 ---
 
