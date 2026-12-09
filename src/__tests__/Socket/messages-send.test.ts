@@ -125,14 +125,19 @@ describe('arslanmd-baileys socket helpers — content builders', () => {
 			const content = buildArticleCardContent({
 				title: 'Alive',
 				body: 'Bot is alive and ready.',
-				sourceUrl: 'https://arslanmd.site'
+				sourceUrl: 'https://example.com'
 			})
 			expect(content.text).toBe('Bot is alive and ready.')
 			const ad = content.contextInfo.externalAdReply
 			expect(ad?.title).toBe('ᴀʀꜱʟᴀɴ-ᴍᴅ')
-			expect(ad?.sourceUrl).toBe('https://arslanmd.site')
+			expect(ad?.sourceUrl).toBe('https://example.com')
 			expect(ad?.mediaType).toBe(1)
 			expect(ad?.renderLargerThumbnail).toBe(true)
+		})
+
+		it('omits sourceUrl when the caller does not provide one', () => {
+			const content = buildArticleCardContent({ body: 'hello' })
+			expect(content.contextInfo.externalAdReply?.sourceUrl).toBeUndefined()
 		})
 
 		it('uses the caller bot name as the preview title when given', () => {

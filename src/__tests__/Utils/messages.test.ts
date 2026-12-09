@@ -109,14 +109,14 @@ describe('generateWAMessageContent — arslanmd-baileys interactive branches', (
 						title: 'Arslan-MD',
 						body: 'preview',
 						mediaType: 1,
-						sourceUrl: 'https://arslanmd.site'
+						sourceUrl: 'https://example.com'
 					}
 				}
 			}
 		}
 		const result = await generateWAMessageContent(content, createOptions())
 		expect(result.interactiveMessage?.contextInfo?.externalAdReply?.title).toBe('Arslan-MD')
-		expect(result.interactiveMessage?.contextInfo?.externalAdReply?.sourceUrl).toBe('https://arslanmd.site')
+		expect(result.interactiveMessage?.contextInfo?.externalAdReply?.sourceUrl).toBe('https://example.com')
 	})
 
 	it('passes mentions through on buttonsMessage', async () => {

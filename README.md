@@ -350,7 +350,7 @@ await sock.sendArticleCard('923001234567@s.whatsapp.net', {
 	title: 'Arslan-MD',
 	body: 'Welcome to Arslan-MD — the premium WhatsApp bot. Type .menu to see everything.',
 	botName: 'Arslan-MD',
-	sourceUrl: 'https://arslanmd.site'
+	sourceUrl: 'https://example.com'
 })
 ```
 
@@ -361,7 +361,7 @@ await sock.sendArticleCard('923001234567@s.whatsapp.net', {
 | `title` | `string` | — | Card title (defaults to bot name) |
 | `body` | `string` | ✅ | Card body / preview text |
 | `thumbnail` | `Buffer` | — | Card thumbnail |
-| `sourceUrl` | `string` | — | URL the preview links to (defaults to `https://arslanmd.site`) |
+| `sourceUrl` | `string` | — | URL the preview links to (only set when you provide it; omitted otherwise) |
 | `botName` | `string` | — | Name shown as the card title (defaults to `ᴀʀꜱʟᴀɴ-ᴍᴅ`) |
 
 > **Rendering:** in `@lid` chats WhatsApp never renders interactive messages (live-verified), so

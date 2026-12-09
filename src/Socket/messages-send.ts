@@ -187,7 +187,7 @@ export const buildArticleCardContent = (opts: ArticleCardOptions) => {
 				body: preview || botName,
 				mediaType: 1,
 				thumbnail: opts.thumbnail,
-				sourceUrl: opts.sourceUrl || 'https://arslanmd.site',
+				sourceUrl: opts.sourceUrl,
 				showAdAttribution: true,
 				renderLargerThumbnail: true
 			}
