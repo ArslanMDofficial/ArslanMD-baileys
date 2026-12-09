@@ -10,6 +10,26 @@ export declare const RELAY_DTLS_FINGERPRINT: string;
 export declare const RELAY_DTLS_FINGERPRINT_PLACEHOLDER: string;
 /** 60 ms Opus silence/DTX frame sent before accept and while muted. */
 export declare const OPUS_SILENCE_FRAME: Buffer;
+/**
+ * The receiver routes an audio payload to its stock-Opus decoder only when
+ * the TOC byte's top two bits are 11 (Opus config >= 24, superwideband /
+ * fullband CELT). Anything else is parsed as an MLow TOC: the old encoder
+ * settings (16 kHz, voip) produced TOC 0xbb, which MLow reads as an
+ * inactive comfort-noise frame, so the callee heard silence. Encoding at
+ * 48 kHz with the low-delay application pins config 31 (TOC 0xfb) across
+ * silence, speech and music. 60 ms frames (TOC 0xfb) are the proven
+ * audible shape live; 20 ms frames (TOC 0xf8, the silence-frame TOC)
+ * were sent and counted but heard as silence, so the encoder stays on
+ * 60 ms at 64 kbit/s constrained VBR behind only a gentle high-pass
+ * (single-pass loudnorm pumping was the distortion suspect and stays
+ * removed). Verified locally: TOC stays 0xfb on tone, chirp, noise,
+ * speech-like, silence and mixed content.
+ */
+export declare const buildCallAudioEncodeArgs: (mediaPath: string) => string[];
+/** True when the payload's TOC routes to the receiver's standard-Opus decoder. */
+export declare const isStandardOpusToc: (packet: Buffer) => boolean;
+/** Packet duration in ms from the Opus TOC (RFC 6716 table 2 + frame count). */
+export declare const opusPacketDurationMs: (packet: Buffer) => number;
 /** Device-qualified LID, always with an explicit device (`<user>:<dev>@lid`, `:0` included). */
 export declare const deviceQualifiedLid: (lidOrId: string, fallbackDevice?: number) => string;
 export declare const normalizeCalleeJid: (phoneOrJid: string) => string;

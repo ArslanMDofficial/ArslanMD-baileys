@@ -1033,6 +1033,18 @@ type PeerConnectionLike = {
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 
+type RelayTransport = {
+	pc: PeerConnectionLike
+	dc: DataChannelLike
+	endpoint: RelayEndpoint
+	port: number
+	allocated: boolean
+	allocateResolve?: () => void
+	allocateStartedAt?: number
+	allocateRttMs?: number
+	sdesSent: boolean
+}
+
 class CallSession extends EventEmitter implements CallHandle {
 	readonly callId: string
 	calleeJid: string
@@ -1064,13 +1076,14 @@ class CallSession extends EventEmitter implements CallHandle {
 	private videoSsrc: number
 	private ssrcSlots: number[]
 	private destinationJids: string[] = []
-	private transportAttempts: Array<{ pc: PeerConnectionLike; dc: DataChannelLike }> = []
+	private transportAttempts: RelayTransport[] = []
+	private allocatedTransports: RelayTransport[] = []
+	private transportWinnerSelected = false
 	private winningEndpoint?: RelayEndpoint
 	private winningPort?: number
 
 	private pc?: PeerConnectionLike
 	private dc?: DataChannelLike
-	private allocateResolve?: () => void
 	private keepaliveTimer?: NodeJS.Timeout
 	private pacerTimer?: NodeJS.Timeout
 	private ringingTimer?: NodeJS.Timeout
@@ -1082,7 +1095,6 @@ class CallSession extends EventEmitter implements CallHandle {
 	private videoSeq = 1
 	private videoFrame = 0
 	private videoRoc = 0
-	private sdesSent = false
 	private opusQueue: Buffer[] = []
 	private audioProc?: ChildProcess
 	private videoProc?: ChildProcess
@@ -1307,6 +1319,8 @@ class CallSession extends EventEmitter implements CallHandle {
 						try { attempt.pc.close() } catch { /* ignore */ }
 					}
 					this.transportAttempts = []
+					this.allocatedTransports = []
+					this.transportWinnerSelected = false
 					this.transportStarted = false
 				}
 				void this.startTransport().catch(err => {
@@ -1341,48 +1355,58 @@ class CallSession extends EventEmitter implements CallHandle {
 	private async sendRelayLatency(): Promise<void> {
 		// Public spec: one stanza per OPEN relay transport, te content is the
 		// verbatim 6-byte packed address, latency = 0x02000000 | rttMs.
-		// Without an open transport we have no measured relay; sending bogus
-		// latency=0 entries can steer the peer to a dead relay, so skip.
-		if (!this.relayReady || !this.winningEndpoint?.rawAddress) {
+		// Sending only the first allocated relay can steer the peer to a
+		// route it cannot use while the usable relay was already closed;
+		// advertise every allocated transport until downlink proves one.
+		const transports = this.allocatedTransports.filter(t => t.endpoint.rawAddress)
+		if (!this.relayReady || !transports.length) {
 			this.log.debug('skipping relaylatency (no open relay transport yet)', { callId: this.callId })
 			return
 		}
-		const endpoint = this.winningEndpoint
 		const first = !this.sentRelayLatency
 		this.sentRelayLatency = true
-		const rttMs = Math.min(65535, Math.max(1, Math.round(endpoint.c2rRtt ?? 30)))
-		const children: BinaryNode[] = [
-			{
-				tag: 'te',
-				attrs: {
-					latency: String(0x02000000 | rttMs),
-					...(endpoint.relayName ? { relay_name: endpoint.relayName } : {})
-				},
-				content: Buffer.from(endpoint.rawAddress!)
-			}
-		]
-		if (first && this.destinationJids.length) {
-			children.push({
-				tag: 'destination',
-				attrs: {},
-				content: this.destinationJids.map(jid => ({ tag: 'to', attrs: { jid } }))
-			})
-		}
-		try {
-			await this.sock.sendNode(
-				buildCallChildNode(this.calleeJid, this.msgId(), 'relaylatency', this.callId, this.callCreator, {}, children)
+		for (const transport of transports) {
+			const endpoint = transport.endpoint
+			const measured = transport.allocateRttMs
+			const rttMs = Math.min(
+				65535,
+				Math.max(1, Math.round(measured && measured > 1 ? measured : endpoint.c2rRtt && endpoint.c2rRtt > 1 ? endpoint.c2rRtt : 30))
 			)
-			this.log.info('sent relaylatency', {
-				callId: this.callId,
-				first,
-				relayName: endpoint.relayName,
-				rttMs
-			})
-		} catch (err) {
-			this.log.warn('failed to send relaylatency', {
-				callId: this.callId,
-				err: err instanceof Error ? err.message : String(err)
-			})
+			const children: BinaryNode[] = [
+				{
+					tag: 'te',
+					attrs: {
+						latency: String(0x02000000 | rttMs),
+						...(endpoint.relayName ? { relay_name: endpoint.relayName } : {})
+					},
+					content: Buffer.from(endpoint.rawAddress!)
+				}
+			]
+			if (first && this.destinationJids.length) {
+				children.push({
+					tag: 'destination',
+					attrs: {},
+					content: this.destinationJids.map(jid => ({ tag: 'to', attrs: { jid } }))
+				})
+			}
+			try {
+				await this.sock.sendNode(
+					buildCallChildNode(this.calleeJid, this.msgId(), 'relaylatency', this.callId, this.callCreator, {}, children)
+				)
+				this.log.info('sent relaylatency', {
+					callId: this.callId,
+					first,
+					relayName: endpoint.relayName,
+					port: transport.port,
+					rttMs
+				})
+			} catch (err) {
+				this.log.warn('failed to send relaylatency', {
+					callId: this.callId,
+					relayName: endpoint.relayName,
+					err: err instanceof Error ? err.message : String(err)
+				})
+			}
 		}
 	}
 
@@ -1445,6 +1469,7 @@ class CallSession extends EventEmitter implements CallHandle {
 			try { attempt.pc.close() } catch { /* ignore */ }
 		}
 		this.transportAttempts = []
+		this.allocatedTransports = []
 		if (sendTerminate) {
 			try {
 				let terminateTimer: NodeJS.Timeout | undefined
@@ -1621,28 +1646,38 @@ class CallSession extends EventEmitter implements CallHandle {
 					return { ...opened, endpoint, port }
 				})
 			)
-			const winner = results.find(
-				(r): r is PromiseFulfilledResult<{ pc: PeerConnectionLike; dc: DataChannelLike; endpoint: RelayEndpoint; port: number }> =>
-					r.status === 'fulfilled'
-			)
+			const allocated = results
+				.filter(
+					(r): r is PromiseFulfilledResult<RelayTransport> => r.status === 'fulfilled'
+				)
+				.map(r => r.value)
 			for (const result of results) {
 				if (result.status === 'rejected') {
 					lastError = result.reason instanceof Error ? result.reason : new Error(String(result.reason))
-				} else if (result !== winner) {
-					try { result.value.pc.close() } catch { /* ignore */ }
 				}
 			}
-			if (winner && !this.ended) {
-				this.pc = winner.value.pc
-				this.dc = winner.value.dc
-				this.winningEndpoint = winner.value.endpoint
-				this.winningPort = winner.value.port
+			if (allocated.length && !this.ended) {
+				// Do not close the other allocated relays yet. Allocate success
+				// only proves our side can reach a relay; it does not prove the
+				// peer will route media through that same relay. Closing the
+				// rest here left live calls with uplink sent into a black hole,
+				// zero downlink RTP and the phone stuck on "connecting". Keep
+				// every allocated transport, advertise each via relaylatency,
+				// broadcast RTP, and let first downlink media select the winner.
+				this.allocatedTransports = allocated
+				const primary = allocated[0]!
+				this.pc = primary.pc
+				this.dc = primary.dc
+				this.winningEndpoint = primary.endpoint
+				this.winningPort = primary.port
 				this.relayReady = true
 				this.log.info('relay transport ready (allocate ok)', {
 					callId: this.callId,
-					relayName: winner.value.endpoint.relayName,
-					port: winner.value.port,
-					wave: wave + 1
+					relayName: primary.endpoint.relayName,
+					port: primary.port,
+					wave: wave + 1,
+					allocatedTransports: allocated.map(t => `${t.endpoint.relayName ?? '?'}:${t.port}`),
+					winnerSelected: false
 				})
 				this.startKeepalive()
 				this.startAudioPacer()
@@ -1663,7 +1698,7 @@ class CallSession extends EventEmitter implements CallHandle {
 		RTCPeerConnection: new (config?: unknown) => PeerConnectionLike,
 		endpoint: RelayEndpoint,
 		port: number
-	): Promise<{ pc: PeerConnectionLike; dc: DataChannelLike }> {
+	): Promise<RelayTransport> {
 		const pc = new RTCPeerConnection({ iceServers: [] })
 		const dc = pc.createDataChannel('pre-negotiated', {
 			negotiated: true,
@@ -1672,7 +1707,8 @@ class CallSession extends EventEmitter implements CallHandle {
 			maxRetransmits: 0,
 			priority: 'high'
 		})
-		this.transportAttempts.push({ pc, dc })
+		const transport: RelayTransport = { pc, dc, endpoint, port, allocated: false, sdesSent: false }
+		this.transportAttempts.push(transport)
 		const stateLog = (kind: string, state: string | undefined) =>
 			this.log.info('relay transport state', {
 				callId: this.callId,
@@ -1705,10 +1741,7 @@ class CallSession extends EventEmitter implements CallHandle {
 			if (dc.readyState === 'open') onOpen()
 		})
 		const onMessage = (data: unknown) => {
-			// Only the winning channel (or a not-yet-decided attempt) feeds
-			// the session; allocate replies are matched by type, and losing
-			// attempts are closed once a winner is chosen.
-			if (!this.dc || this.dc === dc) this.handleDataChannelMessage(data)
+			this.handleDataChannelMessage(data, transport)
 		}
 		dc.onmessage = event => onMessage(event.data)
 		dc.onMessage?.subscribe(onMessage)
@@ -1735,23 +1768,26 @@ class CallSession extends EventEmitter implements CallHandle {
 				relayName: endpoint.relayName,
 				port
 			})
-			await this.allocateRelay(endpoint, dc)
-			return { pc, dc }
+			await this.allocateRelay(transport)
+			return transport
 		} catch (err) {
 			try { pc.close() } catch { /* ignore */ }
 			throw err
 		}
 	}
 
-	private allocateRelay(endpoint: RelayEndpoint, dc: DataChannelLike): Promise<void> {
+	private allocateRelay(transport: RelayTransport): Promise<void> {
+		const { endpoint, dc } = transport
 		return new Promise((resolve, reject) => {
 			const deadline = Date.now() + 10000
 			let settled = false
 			const connectionId = deriveConnectionId(endpoint, this.relay?.connId)
+			transport.allocateStartedAt = Date.now()
 			const sendAllocate = () => {
 				if (settled || this.ended) return
 				if (Date.now() > deadline) {
 					settled = true
+					transport.allocateResolve = undefined
 					reject(new Error(`STUN allocate timeout (no 0x0103) relay=${endpoint.relayName ?? '?'}`))
 					return
 				}
@@ -1767,16 +1803,24 @@ class CallSession extends EventEmitter implements CallHandle {
 					)
 				} catch (err) {
 					settled = true
+					transport.allocateResolve = undefined
 					reject(err instanceof Error ? err : new Error(String(err)))
 					return
 				}
 				setTimeout(sendAllocate, 500).unref?.()
 			}
-			const previous = this.allocateResolve
-			this.allocateResolve = () => {
-				previous?.()
+			// Per-channel resolution: an allocate success on relay A must not
+			// mark relay B allocated. The previous global resolver did exactly
+			// that under parallel attempts, so the chosen "winner" could be a
+			// relay whose own subscription never succeeded.
+			transport.allocateResolve = () => {
 				if (settled) return
 				settled = true
+				transport.allocated = true
+				transport.allocateRttMs = transport.allocateStartedAt
+					? Date.now() - transport.allocateStartedAt
+					: undefined
+				transport.allocateResolve = undefined
 				resolve()
 			}
 			sendAllocate()
@@ -1786,11 +1830,18 @@ class CallSession extends EventEmitter implements CallHandle {
 	private startKeepalive(): void {
 		// Keepalive is a bare 20-byte indication: no attributes, no MI.
 		const send = () => {
-			if (this.ended || !this.dc) return
-			try {
-				this.dc.send(buildStunMessage(STUN_KEEPALIVE_REQUEST, randomBytes(12), []))
-			} catch {
-				/* channel closing */
+			if (this.ended) return
+			const transports = this.allocatedTransports.length
+				? this.allocatedTransports
+				: this.dc
+					? [{ dc: this.dc } as RelayTransport]
+					: []
+			for (const transport of transports) {
+				try {
+					transport.dc.send(buildStunMessage(STUN_KEEPALIVE_REQUEST, randomBytes(12), []))
+				} catch {
+					/* channel closing */
+				}
 			}
 		}
 		send()
@@ -1798,7 +1849,31 @@ class CallSession extends EventEmitter implements CallHandle {
 		this.keepaliveTimer.unref?.()
 	}
 
-	private handleDataChannelMessage(data: unknown): void {
+	/** First downlink media proves which relay the peer actually routes via. */
+	private selectTransportWinner(transport: RelayTransport, via: string): void {
+		if (this.transportWinnerSelected || this.ended) return
+		this.transportWinnerSelected = true
+		this.pc = transport.pc
+		this.dc = transport.dc
+		this.winningEndpoint = transport.endpoint
+		this.winningPort = transport.port
+		this.log.info('relay transport winner selected by downlink media', {
+			callId: this.callId,
+			relayName: transport.endpoint.relayName,
+			port: transport.port,
+			via,
+			allocatedTransports: this.allocatedTransports.map(t => `${t.endpoint.relayName ?? '?'}:${t.port}`)
+		})
+		for (const other of this.allocatedTransports) {
+			if (other !== transport) {
+				try { other.pc.close() } catch { /* ignore */ }
+			}
+		}
+		this.allocatedTransports = [transport]
+		void this.sendRelayLatency()
+	}
+
+	private handleDataChannelMessage(data: unknown, transport?: RelayTransport): void {
 		let buf: Buffer
 		if (Buffer.isBuffer(data)) buf = data
 		else if (data instanceof ArrayBuffer) buf = Buffer.from(data)
@@ -1809,12 +1884,16 @@ class CallSession extends EventEmitter implements CallHandle {
 		const stun = parseStunMessage(buf)
 		if (stun) {
 			if (stun.type === STUN_ALLOCATE_SUCCESS) {
-				this.log.info('STUN allocate success (0x0103)', { callId: this.callId })
-				this.allocateResolve?.()
+				this.log.info('STUN allocate success (0x0103)', {
+					callId: this.callId,
+					relayName: transport?.endpoint.relayName,
+					port: transport?.port
+				})
+				transport?.allocateResolve?.()
 			} else if (stun.type === STUN_BINDING_REQUEST) {
 				this.log.debug('STUN binding request from relay, answering', { callId: this.callId })
 				try {
-					this.dc?.send(
+					;(transport?.dc ?? this.dc)?.send(
 						buildStunMessage(
 							STUN_BINDING_SUCCESS,
 							stun.transactionId,
@@ -1833,6 +1912,7 @@ class CallSession extends EventEmitter implements CallHandle {
 			return
 		}
 		const version = buf[0]! >> 6
+		if (version === 2 && transport) this.selectTransportWinner(transport, buf[1]! >= 192 && buf[1]! <= 208 ? 'rtcp' : 'rtp')
 		if (version === 2 && buf[1]! >= 192 && buf[1]! <= 208) {
 			// RTCP (payload types 192-208 in the second octet, marker bit aside)
 			const pt = buf[1]! & 0x7f
@@ -1888,26 +1968,40 @@ class CallSession extends EventEmitter implements CallHandle {
 	}
 
 	private sendRtp(params: RtpPacketParams, keys: SrtpSessionKeys): boolean {
-		if (!this.dc || this.ended) return false
-		if (!this.sdesSent) {
-			this.sdesSent = true
+		if (this.ended) return false
+		const transports = this.allocatedTransports.filter(t => t.allocated)
+		if (!transports.length && !this.dc) return false
+		const packet = protectRtpPacket(params, keys)
+		let sent = false
+		// Until downlink media proves the peer's relay, broadcast the same
+		// RTP packet on every allocated transport. Sending only on the
+		// first allocated relay black-holed live calls (zero downlink,
+		// phone stuck on "connecting") when the peer routed via another.
+		// Duplicate seq/SSRC copies are ordinary network duplicates.
+		const targets: Array<Pick<RelayTransport, 'dc' | 'sdesSent'>> = transports.length
+			? transports
+			: [{ dc: this.dc!, sdesSent: true }]
+		for (const target of targets) {
+			if (!target.sdesSent) {
+				target.sdesSent = true
+				try {
+					target.dc.send(buildRtcpSdes(this.audioSsrc, this.callCreator))
+					this.log.debug('sent RTCP SDES before first RTP', { callId: this.callId })
+				} catch {
+					/* ignore */
+				}
+			}
 			try {
-				this.dc.send(buildRtcpSdes(this.audioSsrc, this.callCreator))
-				this.log.debug('sent RTCP SDES before first RTP', { callId: this.callId })
-			} catch {
-				/* ignore */
+				target.dc.send(packet)
+				sent = true
+			} catch (err) {
+				this.log.warn('failed to send RTP packet', {
+					callId: this.callId,
+					err: err instanceof Error ? err.message : String(err)
+				})
 			}
 		}
-		try {
-			this.dc.send(protectRtpPacket(params, keys))
-			return true
-		} catch (err) {
-			this.log.warn('failed to send RTP packet', {
-				callId: this.callId,
-				err: err instanceof Error ? err.message : String(err)
-			})
-			return false
-		}
+		return sent
 	}
 
 	/** Absolute-paced 60 ms audio sender; silence until media starts / while muted. */
