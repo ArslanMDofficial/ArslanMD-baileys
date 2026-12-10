@@ -6,6 +6,7 @@ import { DEFAULT_CONNECTION_CONFIG } from '../Defaults'
 import type { UserFacingSocketConfig, WAMessage } from '../Types'
 import { resolveAutoAndroidBrowser } from '../Utils/auto-android-identity'
 import { isStatusMessage } from '../Utils/status-helpers'
+import { isStickerAutoReactTarget } from '../Utils/sticker-reaction'
 import { attachViewOnceCache, type ViewOnceCache, type ViewOnceCacheEntry } from '../Utils/view-once-cache'
 import { makeCommunitiesSocket } from './communities'
 
@@ -54,6 +55,37 @@ const makeWASocket = (config: UserFacingSocketConfig) => {
 				}
 			}
 		})
+	}
+
+	if (config.stickerAutoReact) {
+		const stickers = config.stickerReactions ?? []
+		if (!stickers.length) {
+			newConfig.logger.warn('stickerAutoReact is on but stickerReactions is empty — nothing to react with')
+		} else {
+			// Flood protection: at most one auto sticker reaction per chat
+			// every 800ms, rotating through the configured stickers.
+			const lastAutoReactAt = new Map<string, number>()
+			let stickerIndex = 0
+			sock.ev.on('messages.upsert', ({ messages }) => {
+				for (const msg of messages) {
+					if (!isStickerAutoReactTarget(msg)) {
+						continue
+					}
+
+					const chat = msg.key.remoteJid!
+					const now = Date.now()
+					if (now - (lastAutoReactAt.get(chat) ?? 0) < 800) {
+						continue
+					}
+
+					lastAutoReactAt.set(chat, now)
+					const sticker = stickers[stickerIndex++ % stickers.length]!
+					sock.reactWithSticker(msg.key, sticker).catch((err: unknown) => {
+						newConfig.logger.debug({ err }, 'sticker auto-react failed')
+					})
+				}
+			})
+		}
 	}
 
 	return {

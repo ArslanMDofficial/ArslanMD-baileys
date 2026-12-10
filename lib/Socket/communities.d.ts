@@ -92,6 +92,7 @@ export declare const makeCommunitiesSocket: (config: SocketConfig) => {
     readMessages: (keys: WAMessageKey[]) => Promise<void>;
     readStatus: (keys: WAMessageKey[]) => Promise<void>;
     reactToStatus: (key: WAMessageKey, emoji: string) => Promise<import("../Types/index.js").WAMessage | undefined>;
+    reactWithSticker: (key: WAMessageKey, sticker: import("../Utils/index.js").StickerReactionSticker, options?: import("../Utils/index.js").StickerReactionOptions) => Promise<string | undefined>;
     refreshMediaConn: (forceGet?: boolean) => Promise<import("../Types/index.js").MediaConnInfo>;
     getMediaHost: () => string;
     waUploadToServer: import("../Types/index.js").WAMediaUploadFunction;

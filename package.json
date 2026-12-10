@@ -1,7 +1,7 @@
 {
   "name": "arslanmd-baileys",
   "type": "module",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "ArslanMD Baileys \u2014 official Baileys fork by Arslan-MD, with native buttons, lists, carousel and article cards",
   "keywords": [
     "whatsapp",

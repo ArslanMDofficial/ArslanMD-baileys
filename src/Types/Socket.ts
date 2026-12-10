@@ -6,6 +6,7 @@ import type { AuthenticationState, LIDMapping, SignalAuthState, TransactionCapab
 import type { GroupMetadata } from './GroupMetadata'
 import { type MediaConnInfo, type WAMessageKey } from './Message'
 import type { SignalRepositoryWithLIDStore } from './Signal'
+import type { StickerReactionSticker } from '../Utils/sticker-reaction'
 
 export type WAVersion = [number, number, number]
 export type WABrowserDescription = [string, string, string]
@@ -196,6 +197,14 @@ export type SocketConfig = {
 	 * Default off — explicit opt-in only; never a silent default.
 	 */
 	statusAutoReact?: string | false
+	/**
+	 * Automatically sticker-react to incoming DM/group messages using
+	 * `stickerReactions` (rotated). Default `false` — explicit opt-in
+	 * only; own messages, status and newsletters are always skipped.
+	 */
+	stickerAutoReact?: boolean
+	/** Stickers used by `stickerAutoReact` (Buffer, `{ url }`, or prepared stickerMessage). */
+	stickerReactions?: StickerReactionSticker[]
 
 	makeSignalRepository: (
 		auth: SignalAuthState,

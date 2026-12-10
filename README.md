@@ -39,6 +39,7 @@ Stock Baileys gives you the protocol. ArslanMD-Baileys gives you the **premium e
 | 📱 **Android Phone Identity** | `Browsers.androidPhone()` — the identity WhatsApp trusts |
 | 👁️ **View-Once Support** | View-once media is delivered to the socket (via Android identity) |
 | ✅ **Status Seen / React** | Stock Baileys paths, documented and working |
+| 🎭 **Sticker React** | React to any message with a sticker — `reactWithSticker()` + auto mode |
 | 🔒 **Everything in stock Baileys** | Messages, groups, newsletters, calls, auth — all included |
 
 ### ArslanMD-Baileys vs stock Baileys
@@ -909,6 +910,65 @@ import {
 
 ---
 
+## 🎭 Sticker React — `reactWithSticker()`
+
+Stock Baileys can only react with an emoji. ArslanMD-Baileys can react with a **sticker**:
+a native sticker annotation attached to the original message bubble (not a sticker message
+sent as a reply). One line does it:
+
+```ts
+import { readFileSync } from 'fs'
+
+const sticker = readFileSync('./sticker.webp')
+
+sock.ev.on('messages.upsert', async ({ messages }) => {
+	for (const msg of messages) {
+		if (msg.key.fromMe || !msg.message) continue
+
+		// React to this message with the sticker, 5 times:
+		await sock.reactWithSticker(msg.key, sticker, { count: 5 })
+	}
+})
+```
+
+The sticker can be raw WebP bytes, a remote URL, or an already-prepared `stickerMessage`
+(e.g. captured from an incoming sticker). `count` is clamped to **1..30** and reactions to
+the same chat are queued with pacing, so bursts do not flood the chat. Prepared sticker
+uploads are cached per socket, so repeated reactions do not re-upload the sticker.
+
+```ts
+await sock.reactWithSticker(msg.key, { url: 'https://example.com/sticker.webp' })
+await sock.reactWithSticker(msg.key, capturedStickerMessage, { count: 10, delayMs: 200 })
+```
+
+Or let the socket sticker-react automatically — **off by default**, explicit opt-in only.
+Own messages, status, newsletters and protocol stubs are always skipped, and auto reactions
+are rate-limited per chat while rotating through your stickers:
+
+```ts
+const sock = makeWASocket({
+	auth: state,
+	autoAndroidIdentity: true,
+	stickerAutoReact: true, // every incoming DM/group message gets a sticker reaction
+	stickerReactions: [sticker1, sticker2] // Buffer | { url } | prepared stickerMessage
+})
+```
+
+Pure helpers are exported too, for building/testing the shape yourself:
+
+```ts
+import {
+	buildStickerReactionMessage, // (key, stickerMessage) → sticker annotation content
+	clampStickerReactionCount,   // count → 1..30
+	isStickerAutoReactTarget     // msg → should auto-react target it?
+} from 'arslanmd-baileys'
+```
+
+> **Credit:** the sticker-reaction concept comes from Rahman Ullah's RAHMAN-MD, used with his
+> permission; the library implementation is original ArslanMD code.
+
+---
+
 ## 🗺️ Rendering Notes (live-verified)
 
 WhatsApp renders interactive content differently per chat type. These are **client-side rules**,
@@ -943,9 +1003,11 @@ verified live — not guesses:
 | `readStatus` | `sock.readStatus(keys)` | Mark status posts seen (receipt to `status@broadcast` + poster participant) |
 | `reactToStatus` | `sock.reactToStatus(key, emoji)` | React to a status post (poster in `statusJidList`) |
 | `getViewOnce` | `sock.getViewOnce(messageId)` | Captured view-once media (needs `viewOnceCache: true`) |
+| `reactWithSticker` | `sock.reactWithSticker(key, sticker, { count?, delayMs? })` | Native sticker reaction (count clamped 1..30) |
 
-Socket config also accepts `autoAndroidIdentity`, `viewOnceCache`, `statusAutoSeen` and
-`statusAutoReact` (all opt-in, default off — see the sections above).
+Socket config also accepts `autoAndroidIdentity`, `viewOnceCache`, `statusAutoSeen`,
+`statusAutoReact`, `stickerAutoReact` and `stickerReactions` (all opt-in, default off —
+see the sections above).
 
 The send helpers return the sent `WAMessage` (or `undefined` for `sendArticleCard` if every fallback
 failed). All accept the standard `MiscMessageGenerationOptions` as the last argument
@@ -1004,9 +1066,9 @@ yarn lint        # tsc + ESLint — must be 0 errors
 yarn build       # compile to lib/
 ```
 
-**483/483 tests pass.** New ArslanMD features are covered by unit tests in `src/__tests__/` —
+**490/490 tests pass.** New ArslanMD features are covered by unit tests in `src/__tests__/` —
 button/list/carousel/article content builders, `Browsers.androidPhone`, automatic Android identity,
-view-once cache, status seen/react helpers, and the socket helpers.
+view-once cache, status seen/react helpers, sticker react, and the socket helpers.
 
 ---
 

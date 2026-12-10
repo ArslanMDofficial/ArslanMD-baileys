@@ -22,4 +22,5 @@ export * from './stanza-ack.js';
 export * from './auto-android-identity.js';
 export * from './view-once-cache.js';
 export * from './status-helpers.js';
+export * from './sticker-reaction.js';
 //# sourceMappingURL=index.d.ts.map

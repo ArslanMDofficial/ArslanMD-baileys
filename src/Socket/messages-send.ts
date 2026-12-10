@@ -76,6 +76,12 @@ import {
 } from '../WABinary'
 import { USyncQuery, USyncUser } from '../WAUSync'
 import { buildStatusReaction, buildStatusReceiptTargets, STATUS_BROADCAST_JID, statusPosterJid } from '../Utils/status-helpers'
+import {
+	buildStickerReactionMessage,
+	clampStickerReactionCount,
+	type StickerReactionOptions,
+	type StickerReactionSticker
+} from '../Utils/sticker-reaction'
 import { getInternalSyncReaction, resolveInternalSyncConfig } from './session-helpers'
 import { makeNewsletterSocket } from './newsletter'
 
@@ -440,6 +446,86 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 		return socket.sendMessage(STATUS_BROADCAST_JID, buildStatusReaction(key, emoji), {
 			statusJidList: [statusPosterJid(key)]
 		})
+	}
+
+	// Prepared sticker uploads are cached per socket so repeated reactions
+	// with the same sticker do not re-upload it every time.
+	const preparedStickerCache = new Map<string | Buffer, Promise<proto.Message.IStickerMessage>>()
+	const stickerReactionQueues = new Map<string, Promise<unknown>>()
+
+	const prepareStickerReaction = (
+		sticker: StickerReactionSticker
+	): Promise<proto.Message.IStickerMessage> => {
+		// An already-prepared stickerMessage carries media keys; a plain
+		// { url } upload does not.
+		if (
+			!Buffer.isBuffer(sticker) &&
+			('mediaKey' in sticker || 'directPath' in sticker || 'fileSha256' in sticker)
+		) {
+			return Promise.resolve(sticker)
+		}
+
+		const upload = sticker as Buffer | { url: string }
+		const cacheKey = Buffer.isBuffer(upload) ? upload : upload.url
+		let prepared = preparedStickerCache.get(cacheKey)
+		if (!prepared) {
+			prepared = prepareWAMessageMedia({ sticker: upload }, { upload: waUploadToServer }).then(
+				({ stickerMessage }) => {
+					if (!stickerMessage) {
+						throw new Boom('could not prepare sticker for reaction', { statusCode: 500 })
+					}
+
+					return stickerMessage
+				}
+			)
+			preparedStickerCache.set(cacheKey, prepared)
+			prepared.catch(() => preparedStickerCache.delete(cacheKey))
+		}
+
+		return prepared
+	}
+
+	/**
+	 * React to a message with a sticker (native sticker annotation, not a
+	 * sticker message). `count` is clamped to 1..30 and reactions to the
+	 * same chat are queued with pacing so bursts do not flood the chat.
+	 */
+	const reactWithSticker = async (
+		key: WAMessageKey,
+		sticker: StickerReactionSticker,
+		options: StickerReactionOptions = {}
+	) => {
+		if (!key?.remoteJid || !key.id) {
+			throw new Boom('reactWithSticker needs a message key with remoteJid and id', { statusCode: 400 })
+		}
+
+		const chat = key.remoteJid
+		const total = clampStickerReactionCount(options.count)
+		const delayMs = Math.max(options.delayMs ?? 150, 0)
+		const previous = stickerReactionQueues.get(chat) ?? Promise.resolve()
+		const task = previous
+			.catch(() => {})
+			.then(async () => {
+				const stickerMessage = await prepareStickerReaction(sticker)
+				let lastId: string | undefined
+				for (let i = 0; i < total; i++) {
+					lastId = await relayMessage(chat, buildStickerReactionMessage(key, stickerMessage), {})
+					if (i < total - 1 && delayMs > 0) {
+						await new Promise(resolve => setTimeout(resolve, delayMs))
+					}
+				}
+
+				return lastId
+			})
+		stickerReactionQueues.set(chat, task)
+		task
+			.catch(() => {})
+			.finally(() => {
+				if (stickerReactionQueues.get(chat) === task) {
+					stickerReactionQueues.delete(chat)
+				}
+			})
+		return task
 	}
 
 	/** Device info with wire JID */
@@ -1486,6 +1572,7 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 		readMessages,
 		readStatus,
 		reactToStatus,
+		reactWithSticker,
 		refreshMediaConn,
 		// Function (not getter) so the spread in chats.ts preserves the live closure binding.
 		getMediaHost: () => mediaHost,

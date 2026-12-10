@@ -5,6 +5,7 @@ import type { AnyMessageContent, ArticleCardOptions, ButtonsMessageOptions, Butt
 import { MessageRetryManager } from '../Utils/index.js';
 import { type BinaryNode, type JidWithDevice } from '../WABinary/index.js';
 import { USyncQuery } from '../WAUSync/index.js';
+import { type StickerReactionOptions, type StickerReactionSticker } from '../Utils/sticker-reaction.js';
 export declare const buildButtonsMessageContent: (opts: ButtonsMessageOptions) => {
     buttonsMessage: ButtonsMessageWithMediaUpload;
 };
@@ -64,6 +65,7 @@ export declare const makeMessagesSocket: (config: SocketConfig) => {
     readMessages: (keys: WAMessageKey[]) => Promise<void>;
     readStatus: (keys: WAMessageKey[]) => Promise<void>;
     reactToStatus: (key: WAMessageKey, emoji: string) => Promise<WAMessage | undefined>;
+    reactWithSticker: (key: WAMessageKey, sticker: StickerReactionSticker, options?: StickerReactionOptions) => Promise<string | undefined>;
     refreshMediaConn: (forceGet?: boolean) => Promise<MediaConnInfo>;
     getMediaHost: () => string;
     waUploadToServer: import("../Types/index.js").WAMediaUploadFunction;

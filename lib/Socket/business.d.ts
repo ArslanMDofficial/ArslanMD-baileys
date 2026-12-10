@@ -37,6 +37,7 @@ export declare const makeBusinessSocket: (config: SocketConfig) => {
     readMessages: (keys: import("../index.js").WAMessageKey[]) => Promise<void>;
     readStatus: (keys: import("../index.js").WAMessageKey[]) => Promise<void>;
     reactToStatus: (key: import("../index.js").WAMessageKey, emoji: string) => Promise<import("../index.js").WAMessage | undefined>;
+    reactWithSticker: (key: import("../index.js").WAMessageKey, sticker: import("../index.js").StickerReactionSticker, options?: import("../index.js").StickerReactionOptions) => Promise<string | undefined>;
     refreshMediaConn: (forceGet?: boolean) => Promise<import("../index.js").MediaConnInfo>;
     getMediaHost: () => string;
     waUploadToServer: import("../index.js").WAMediaUploadFunction;
