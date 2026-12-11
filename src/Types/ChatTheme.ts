@@ -1,4 +1,5 @@
 import type { proto } from '../../WAProto/index.js'
+import type { MediaConnInfo } from './Message'
 import type { WAMediaUploadFunction } from './Message'
 
 /** A preset WhatsApp chat-theme colour scheme id. */
@@ -50,6 +51,13 @@ export type ChatThemeSocketDeps = {
 		options: { additionalAttributes?: { [_: string]: string } }
 	) => Promise<string>
 	waUploadToServer: WAMediaUploadFunction
+	/**
+	 * Refreshes the media-connection info (hosts + auth token). Every
+	 * Baileys socket exposes this; when present the wallpaper upload uses
+	 * this library's own uploader (whose media-type map knows
+	 * 'chat-wallpaper-image') instead of the socket's uploader.
+	 */
+	refreshMediaConn?: (force: boolean) => Promise<MediaConnInfo>
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	logger?: any
 }

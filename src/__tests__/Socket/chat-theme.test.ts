@@ -228,11 +228,15 @@ describe('attachChatTheme (socket layer)', () => {
 		await theme.setChatWallpaperFromImage('123456789@g.us', image)
 
 		expect(encryptStub).toHaveBeenCalledWith(image, 'chat-wallpaper-image', expect.objectContaining({}))
+		// No refreshMediaConn on this mock socket, so the fallback uses
+		// the socket's uploader with mediaType 'image' — asking an rc14
+		// socket to upload 'chat-wallpaper-image' builds an
+		// `...undefined/...` URL and fails on every host (1.0.7 bug).
 		expect(sock.waUploadToServer).toHaveBeenCalledWith(
 			'/tmp/fake-chat-wallpaper-enc',
 			expect.objectContaining({
 				fileEncSha256B64: fileEncSha256.toString('base64'),
-				mediaType: 'chat-wallpaper-image'
+				mediaType: 'image'
 			})
 		)
 		const [, message, options] = sock.relayMessage.mock.calls[0]!
@@ -244,6 +248,36 @@ describe('attachChatTheme (socket layer)', () => {
 			fileSha256
 		})
 		expect(options).toEqual({ additionalAttributes: { type: 'media' } })
+	})
+
+	it('uses the library uploader (chat-wallpaper-image) when an upload override is given', async () => {
+		const sock = makeMockSock()
+		const mediaKey = Buffer.from('k'.repeat(32))
+		const fileEncSha256 = Buffer.from('e'.repeat(32))
+		const fileSha256 = Buffer.from('s'.repeat(32))
+		const encryptStub = jest.fn<typeof encryptedStream>(async () => ({
+			mediaKey,
+			originalFilePath: undefined,
+			encFilePath: '/tmp/fake-chat-wallpaper-enc',
+			mac: Buffer.alloc(10),
+			fileEncSha256,
+			fileSha256,
+			fileLength: 1234
+		}))
+		const uploadStub = jest.fn(async () => ({
+			mediaUrl: 'https://mmg.whatsapp.net/d/fake',
+			directPath: '/direct/path/fake'
+		}))
+		const theme = attachChatTheme(sock, { encryptedStream: encryptStub, upload: uploadStub as never })
+		await theme.setChatWallpaperFromImage('123456789@g.us', Buffer.from('fake-jpeg-bytes'))
+		expect(uploadStub).toHaveBeenCalledWith(
+			'/tmp/fake-chat-wallpaper-enc',
+			expect.objectContaining({
+				fileEncSha256B64: fileEncSha256.toString('base64'),
+				mediaType: 'chat-wallpaper-image'
+			})
+		)
+		expect(sock.waUploadToServer).not.toHaveBeenCalled()
 	})
 
 	it('rejects an empty image for wallpaper', async () => {

@@ -1037,6 +1037,14 @@ import {
 > (proto encode/decode round-trip with exact field tags). `defaultWallpaper` is
 > deliberately **not** in the proto: no field number for it could be verified
 > against any available proto, so wallpaper reset goes through `clearTheme` only.
+>
+> **1.0.8 fix:** `setChatWallpaperFromImage` no longer hands the encrypted file
+> to the socket's own uploader — on an official rc14 socket that built an
+> `...undefined/...` upload URL (rc14 has no `chat-wallpaper-image` media-type
+> map) and failed on every host. The upload now goes through this library's
+> own uploader (from the socket's `refreshMediaConn`), falling back to the
+> socket's uploader with mediaType `'image'` (`/mms/image`) when that is
+> unavailable.
 
 ---
 

@@ -23,10 +23,22 @@
  * - Whether the receiving client actually renders the theme/wallpaper
  *   still needs a live phone test; the wire shape is verified by unit
  *   tests only.
+ *
+ * Upload split (1.0.7 bug, fixed in 1.0.8): the wallpaper bytes are
+ * encrypted with THIS library's `encryptedStream` (its media-type map
+ * knows 'chat-wallpaper-image'), but 1.0.7 handed the encrypted file to
+ * the SOCKET's `waUploadToServer` — and the bot's main socket is the
+ * official rc14, whose `MEDIA_PATH_MAP` has no 'chat-wallpaper-image'
+ * entry, so it built `https://<host>undefined/<sha256>…` and every host
+ * failed DNS ("Media upload failed on all hosts"). The upload must
+ * therefore go through this library's own uploader (built from the
+ * socket's `refreshMediaConn`), never through a foreign socket's
+ * uploader for a media type it does not know.
  */
 import { Boom } from '@hapi/boom'
 import { unlink } from 'fs/promises'
 import { proto } from '../../WAProto/index.js'
+import type { SocketConfig } from '../Types/Socket'
 import type {
 	ChatThemeSettingArg,
 	ChatThemeSettingInput,
@@ -34,7 +46,8 @@ import type {
 	ChatThemeSocketDeps,
 	ChatThemeSolidColor
 } from '../Types/ChatTheme'
-import { encryptedStream } from '../Utils/messages-media'
+import type { WAMediaUploadFunction } from '../Types/Message'
+import { encryptedStream, getWAUploadToServer } from '../Utils/messages-media'
 
 /** `proto.Message.ProtocolMessage.Type.CHAT_THEME_SETTING` (field 30, tag 242). */
 export const CHAT_THEME_SETTING_TYPE = 34
@@ -135,6 +148,12 @@ export type ChatThemeAttachOptions = {
 	 * real `encryptedStream` from `Utils/messages-media`.
 	 */
 	encryptedStream?: typeof encryptedStream
+	/**
+	 * Override for the wallpaper upload step (tests). Defaults to the
+	 * library's own uploader when the socket exposes `refreshMediaConn`,
+	 * else the socket's uploader with mediaType 'image'.
+	 */
+	upload?: WAMediaUploadFunction
 }
 
 /**
@@ -153,6 +172,32 @@ export const attachChatTheme = (sock: ChatThemeSocketDeps, opts: ChatThemeAttach
 	}
 
 	const logger = sock.logger
+
+	// Wallpaper upload, resolved once at attach time. See the header
+	// comment: the socket's own uploader must never be asked to upload a
+	// media type its map does not know.
+	const uploadWallpaper: WAMediaUploadFunction =
+		opts.upload ??
+		(typeof sock.refreshMediaConn === 'function'
+			? getWAUploadToServer(
+					{
+						customUploadHosts: [],
+						fetchAgent: undefined,
+						logger,
+						options: {}
+					} as unknown as SocketConfig,
+					sock.refreshMediaConn
+				)
+			: async (filePath, args) =>
+					sock.waUploadToServer(filePath, {
+						...args,
+						// 'image' is the one media type every Baileys
+						// socket knows, and it uploads to /mms/image —
+						// the same bucket Syed-Meer's working wallpaper
+						// code used (his runtime patch mapped
+						// 'chat-wallpaper-image' to '/mms/image').
+						mediaType: 'image'
+					}))
 
 	const setChatTheme = async (jid: string, setting: ChatThemeSettingArg): Promise<string> => {
 		if (!jid) {
@@ -182,7 +227,7 @@ export const attachChatTheme = (sock: ChatThemeSocketDeps, opts: ChatThemeAttach
 		)
 		try {
 			const fileEncSha256B64 = fileEncSha256.toString('base64')
-			const { directPath } = await sock.waUploadToServer(encFilePath, {
+			const { directPath } = await uploadWallpaper(encFilePath, {
 				fileEncSha256B64,
 				mediaType: 'chat-wallpaper-image',
 				timeoutMs: 30_000
