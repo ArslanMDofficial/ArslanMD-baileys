@@ -58,6 +58,7 @@ export declare const MEDIA_HKDF_KEY_MAPPING: {
     'payment-bg-image': string;
     ptv: string;
     'biz-cover-photo': string;
+    'chat-wallpaper-image': string;
 };
 export type MediaType = keyof typeof MEDIA_HKDF_KEY_MAPPING;
 export declare const MEDIA_KEYS: MediaType[];

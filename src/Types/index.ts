@@ -8,6 +8,7 @@ export * from './Socket'
 export * from './Events'
 export * from './Product'
 export * from './Call'
+export * from './ChatTheme'
 export * from './Signal'
 export * from './Mex'
 

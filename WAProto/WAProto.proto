@@ -3308,6 +3308,28 @@ message Message {
 
     }
 
+    message ChatThemeSetting {
+        optional int64 settingTimestampMs = 1;
+        optional bool clearTheme = 2;
+        optional string colorSchemeId = 3;
+        optional SolidColor solidColor = 11;
+        optional CustomImage customImage = 13;
+
+        message SolidColor {
+            optional fixed32 backgroundLightArgb = 1;
+            optional fixed32 backgroundDarkArgb = 2;
+            optional bool isDoodleEnabled = 3;
+        }
+
+        message CustomImage {
+            optional string directPath = 1;
+            optional bytes mediaKey = 2;
+            optional bytes fileEncSha256 = 3;
+            optional bytes fileSha256 = 4;
+            optional float dimLevel = 5;
+        }
+    }
+
     message ProtocolMessage {
         optional MessageKey key = 1;
         optional Type type = 2;
@@ -3333,6 +3355,7 @@ message Message {
         optional bytes aiPsiMetadata = 25;
         optional AIQueryFanout aiQueryFanout = 26;
         optional MemberLabel memberLabel = 27;
+        optional Message.ChatThemeSetting chatThemeSetting = 30;
         enum Type {
             REVOKE = 0;
             EPHEMERAL_SETTING = 3;
@@ -3360,6 +3383,7 @@ message Message {
             AI_PSI_METADATA = 28;
             AI_QUERY_FANOUT = 29;
             GROUP_MEMBER_LABEL_CHANGE = 30;
+            CHAT_THEME_SETTING = 34;
         }
     }
 

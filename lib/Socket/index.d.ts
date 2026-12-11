@@ -4,6 +4,9 @@ declare const makeWASocket: (config: UserFacingSocketConfig) => {
     viewOnceCache: ViewOnceCache | undefined;
     /** Captured view-once media by message id (needs `viewOnceCache` enabled). */
     getViewOnce: (messageId: string) => ViewOnceCacheEntry | undefined;
+    setChatTheme: (jid: string, setting: import("../index.js").ChatThemeSettingArg) => Promise<string>;
+    clearChatTheme: (jid: string) => Promise<string>;
+    setChatWallpaperFromImage: (jid: string, image: Buffer | Uint8Array) => Promise<string>;
     communityMetadata: (jid: string) => Promise<import("../index.js").GroupMetadata>;
     communityCreate: (subject: string, body: string) => Promise<import("../index.js").GroupMetadata | null>;
     communityCreateGroup: (subject: string, participants: string[], parentCommunityJid: string) => Promise<import("../index.js").GroupMetadata | null>;

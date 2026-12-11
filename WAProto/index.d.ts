@@ -8553,6 +8553,77 @@ export namespace proto {
             }
         }
 
+        interface IChatThemeSetting {
+            settingTimestampMs?: (number|Long|null);
+            clearTheme?: (boolean|null);
+            colorSchemeId?: (string|null);
+            solidColor?: (proto.Message.ChatThemeSetting.ISolidColor|null);
+            customImage?: (proto.Message.ChatThemeSetting.ICustomImage|null);
+        }
+
+        class ChatThemeSetting implements IChatThemeSetting {
+            constructor(p?: proto.Message.IChatThemeSetting);
+            public settingTimestampMs?: (number|Long|null);
+            public clearTheme?: (boolean|null);
+            public colorSchemeId?: (string|null);
+            public solidColor?: (proto.Message.ChatThemeSetting.ISolidColor|null);
+            public customImage?: (proto.Message.ChatThemeSetting.ICustomImage|null);
+            public static create(properties?: proto.Message.IChatThemeSetting): proto.Message.ChatThemeSetting;
+            public static encode(m: proto.Message.IChatThemeSetting, w?: $protobuf.Writer): $protobuf.Writer;
+            public static decode(r: ($protobuf.Reader|Uint8Array), l?: number): proto.Message.ChatThemeSetting;
+            public static fromObject(d: { [k: string]: any }): proto.Message.ChatThemeSetting;
+            public static toObject(m: proto.Message.ChatThemeSetting, o?: $protobuf.IConversionOptions): { [k: string]: any };
+            public toJSON(): { [k: string]: any };
+            public static getTypeUrl(typeUrlPrefix?: string): string;
+        }
+
+        namespace ChatThemeSetting {
+
+            interface ISolidColor {
+                backgroundLightArgb?: (number|null);
+                backgroundDarkArgb?: (number|null);
+                isDoodleEnabled?: (boolean|null);
+            }
+
+            class SolidColor implements ISolidColor {
+                constructor(p?: proto.Message.ChatThemeSetting.ISolidColor);
+                public backgroundLightArgb?: (number|null);
+                public backgroundDarkArgb?: (number|null);
+                public isDoodleEnabled?: (boolean|null);
+                public static create(properties?: proto.Message.ChatThemeSetting.ISolidColor): proto.Message.ChatThemeSetting.SolidColor;
+                public static encode(m: proto.Message.ChatThemeSetting.ISolidColor, w?: $protobuf.Writer): $protobuf.Writer;
+                public static decode(r: ($protobuf.Reader|Uint8Array), l?: number): proto.Message.ChatThemeSetting.SolidColor;
+                public static fromObject(d: { [k: string]: any }): proto.Message.ChatThemeSetting.SolidColor;
+                public static toObject(m: proto.Message.ChatThemeSetting.SolidColor, o?: $protobuf.IConversionOptions): { [k: string]: any };
+                public toJSON(): { [k: string]: any };
+                public static getTypeUrl(typeUrlPrefix?: string): string;
+            }
+
+            interface ICustomImage {
+                directPath?: (string|null);
+                mediaKey?: (Uint8Array|null);
+                fileEncSha256?: (Uint8Array|null);
+                fileSha256?: (Uint8Array|null);
+                dimLevel?: (number|null);
+            }
+
+            class CustomImage implements ICustomImage {
+                constructor(p?: proto.Message.ChatThemeSetting.ICustomImage);
+                public directPath?: (string|null);
+                public mediaKey?: (Uint8Array|null);
+                public fileEncSha256?: (Uint8Array|null);
+                public fileSha256?: (Uint8Array|null);
+                public dimLevel?: (number|null);
+                public static create(properties?: proto.Message.ChatThemeSetting.ICustomImage): proto.Message.ChatThemeSetting.CustomImage;
+                public static encode(m: proto.Message.ChatThemeSetting.ICustomImage, w?: $protobuf.Writer): $protobuf.Writer;
+                public static decode(r: ($protobuf.Reader|Uint8Array), l?: number): proto.Message.ChatThemeSetting.CustomImage;
+                public static fromObject(d: { [k: string]: any }): proto.Message.ChatThemeSetting.CustomImage;
+                public static toObject(m: proto.Message.ChatThemeSetting.CustomImage, o?: $protobuf.IConversionOptions): { [k: string]: any };
+                public toJSON(): { [k: string]: any };
+                public static getTypeUrl(typeUrlPrefix?: string): string;
+            }
+        }
+
         interface IProtocolMessage {
             key?: (proto.IMessageKey|null);
             type?: (proto.Message.ProtocolMessage.Type|null);
@@ -8578,6 +8649,7 @@ export namespace proto {
             aiPsiMetadata?: (Uint8Array|null);
             aiQueryFanout?: (proto.IAIQueryFanout|null);
             memberLabel?: (proto.IMemberLabel|null);
+            chatThemeSetting?: (proto.Message.IChatThemeSetting|null);
         }
 
         class ProtocolMessage implements IProtocolMessage {
@@ -8606,6 +8678,7 @@ export namespace proto {
             public aiPsiMetadata?: (Uint8Array|null);
             public aiQueryFanout?: (proto.IAIQueryFanout|null);
             public memberLabel?: (proto.IMemberLabel|null);
+            public chatThemeSetting?: (proto.Message.IChatThemeSetting|null);
             public static create(properties?: proto.Message.IProtocolMessage): proto.Message.ProtocolMessage;
             public static encode(m: proto.Message.IProtocolMessage, w?: $protobuf.Writer): $protobuf.Writer;
             public static decode(r: ($protobuf.Reader|Uint8Array), l?: number): proto.Message.ProtocolMessage;
@@ -8643,7 +8716,8 @@ export namespace proto {
                 LIMIT_SHARING = 27,
                 AI_PSI_METADATA = 28,
                 AI_QUERY_FANOUT = 29,
-                GROUP_MEMBER_LABEL_CHANGE = 30
+                GROUP_MEMBER_LABEL_CHANGE = 30,
+                CHAT_THEME_SETTING = 34
             }
         }
 

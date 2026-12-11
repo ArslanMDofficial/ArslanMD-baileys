@@ -8,6 +8,7 @@ import { resolveAutoAndroidBrowser } from '../Utils/auto-android-identity'
 import { isStatusMessage } from '../Utils/status-helpers'
 import { isStickerAutoReactTarget } from '../Utils/sticker-reaction'
 import { attachViewOnceCache, type ViewOnceCache, type ViewOnceCacheEntry } from '../Utils/view-once-cache'
+import { attachChatTheme } from './chat-theme'
 import { makeCommunitiesSocket } from './communities'
 
 // export the last socket layer
@@ -90,6 +91,7 @@ const makeWASocket = (config: UserFacingSocketConfig) => {
 
 	return {
 		...sock,
+		...attachChatTheme(sock),
 		viewOnceCache,
 		/** Captured view-once media by message id (needs `viewOnceCache` enabled). */
 		getViewOnce: (messageId: string): ViewOnceCacheEntry | undefined => viewOnceCache?.get(messageId)

@@ -8,6 +8,7 @@ export * from './Socket.js';
 export * from './Events.js';
 export * from './Product.js';
 export * from './Call.js';
+export * from './ChatTheme.js';
 export * from './Signal.js';
 export * from './Mex.js';
 import type { AuthenticationState } from './Auth.js';

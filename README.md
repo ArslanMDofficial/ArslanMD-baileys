@@ -969,6 +969,77 @@ import {
 
 ---
 
+## 🎨 Chat Themes — `setChatTheme` / `setChatWallpaperFromImage`
+
+Set a preset colour theme (bubble colours + matching solid background), a custom
+photo wallpaper, or clear the theme on any chat — DM or group — via WhatsApp's
+own `CHAT_THEME_SETTING` protocol message (type 34, `ProtocolMessage` field 30).
+The theme is relayed with `additionalAttributes: { type: 'media' }`, the same
+shape WhatsApp Web sends.
+
+```ts
+// Preset theme by id — the paired solid background is applied automatically
+await sock.setChatTheme('123456789@g.us', 'Emerald@Minimal')
+
+// Full setting: custom colours, or a custom image already uploaded
+await sock.setChatTheme('123456789@s.whatsapp.net', {
+	colorSchemeId: 'Pink@Minimal',
+	solidColor: { backgroundLightArgb: 0xff1e6e5c, backgroundDarkArgb: 0xff08231c, isDoodleEnabled: false }
+})
+
+// Photo wallpaper: encrypted + uploaded as 'chat-wallpaper-image' first,
+// then only the reference is relayed
+await sock.setChatWallpaperFromImage('123456789@g.us', imageBuffer)
+
+// Back to default — bubbles and background
+await sock.clearChatTheme('123456789@g.us')
+```
+
+The 9 preset ids are exported as `CHAT_THEMES`, with their paired backgrounds
+in `CHAT_THEME_BACKGROUNDS`:
+
+```ts
+import { CHAT_THEMES, CHAT_THEME_BACKGROUNDS, buildChatThemeSetting } from 'arslanmd-baileys'
+
+CHAT_THEMES
+// ['Default-Blue@Minimal', 'Default-Blue@Tonal@Minimal', 'Emerald@Minimal',
+//  'Emerald@Tonal@Minimal', 'Pink@Minimal', 'Red@Minimal', 'Royal-Blue@Minimal',
+//  'Tyrian-Purple@Minimal', 'WhatsApp-Green@Minimal']
+```
+
+Using another socket (e.g. the official rc14 socket) instead of `makeWASocket`?
+Attach the same methods to it — no socket swap needed:
+
+```ts
+import { attachChatTheme } from 'arslanmd-baileys'
+
+const theme = attachChatTheme(sock) // needs sock.relayMessage + sock.waUploadToServer
+await theme.setChatTheme('123456789@g.us', 'Royal-Blue@Minimal')
+```
+
+Pure helpers are exported too, for building/testing the shape yourself:
+
+```ts
+import {
+	buildChatThemeSetting,         // (id | setting, timestampMs?) → proto ChatThemeSetting
+	buildChatThemeProtocolMessage, // (id | setting, timestampMs?) → { protocolMessage: { type: 34, ... } }
+	CHAT_THEME_SETTING_TYPE        // 34
+} from 'arslanmd-baileys'
+```
+
+> **Credit:** the chat-theme mechanism is inspired by QadeerXTech's stablebail
+> (`setChatTheme` / `setChatWallpaperFromImage`) and Syed-Meer's theme plugin,
+> used with permission given 2026-12-11; the library implementation is original
+> ArslanMD code.
+>
+> **Unproven:** whether the receiving client actually renders the theme/wallpaper
+> still needs a live phone test — the wire shape is verified by unit tests only
+> (proto encode/decode round-trip with exact field tags). `defaultWallpaper` is
+> deliberately **not** in the proto: no field number for it could be verified
+> against any available proto, so wallpaper reset goes through `clearTheme` only.
+
+---
+
 ## 🗺️ Rendering Notes (live-verified)
 
 WhatsApp renders interactive content differently per chat type. These are **client-side rules**,
@@ -1004,6 +1075,9 @@ verified live — not guesses:
 | `reactToStatus` | `sock.reactToStatus(key, emoji)` | React to a status post (poster in `statusJidList`) |
 | `getViewOnce` | `sock.getViewOnce(messageId)` | Captured view-once media (needs `viewOnceCache: true`) |
 | `reactWithSticker` | `sock.reactWithSticker(key, sticker, { count?, delayMs? })` | Native sticker reaction (count clamped 1..30) |
+| `setChatTheme` | `sock.setChatTheme(jid, themeId \| setting)` | Preset/custom chat theme (type 34) |
+| `clearChatTheme` | `sock.clearChatTheme(jid)` | Clear chat theme (bubbles + background to default) |
+| `setChatWallpaperFromImage` | `sock.setChatWallpaperFromImage(jid, imageBuffer)` | Photo wallpaper (upload + relay reference) |
 
 Socket config also accepts `autoAndroidIdentity`, `viewOnceCache`, `statusAutoSeen`,
 `statusAutoReact`, `stickerAutoReact` and `stickerReactions` (all opt-in, default off —
