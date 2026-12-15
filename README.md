@@ -901,8 +901,38 @@ Pure helpers are exported too, for building/testing the stanza shapes yourself:
 import {
 	buildStatusReceiptTargets, // keys → [{ jid, participant, messageIds }]
 	buildStatusReaction,       // (key, emoji) → { react: { text, key } }
-	isStatusMessage
+	isStatusMessage,
+	statusMessageFromStanza    // <status> stanza → status@broadcast message
 } from 'arslanmd-baileys'
+```
+
+### 🆕 1.0.9 — top-level `<status>` stanza fix
+
+WhatsApp now delivers some accounts' contact statuses as a top-level
+`<status>` stanza instead of a `<message from="status@broadcast">`.
+Sockets without a `CB:status` handler never ack them, so the server holds
+the statuses back (seen/react never fire) and cuts the stream after
+~50 minutes. Since **1.0.9** the socket acks the stanza
+(`class=status`), decrypts its payload when possible, and surfaces it
+through `messages.upsert` in the usual `status@broadcast` shape — the
+poster is `key.participant` (often an `@lid`) with the phone-number jid
+in `key.participantAlt`, and seen receipts/reactions are addressed to
+that PN jid automatically. No code change needed:
+
+```ts
+const sock = makeWASocket({
+	auth: state,
+	statusAutoSeen: true,     // works for <status> stanzas too
+	statusAutoReact: '❤️'
+})
+
+sock.ev.on('messages.upsert', ({ messages }) => {
+	for (const msg of messages) {
+		if (msg.key.remoteJid === 'status@broadcast') {
+			console.log('status from', msg.key.participantAlt ?? msg.key.participant)
+		}
+	}
+})
 ```
 
 > **Note:** there is no `sendStatusMention` in Baileys `rc14` — it does not exist upstream, so this

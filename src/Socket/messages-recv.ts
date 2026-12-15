@@ -56,6 +56,7 @@ import {
 import { makeMutex } from '../Utils/make-mutex'
 import { makeOfflineNodeProcessor, type MessageType } from '../Utils/offline-node-processor'
 import { buildAckStanza } from '../Utils/stanza-ack'
+import { STATUS_BROADCAST_JID, statusMessageFromStanza } from '../Utils/status-helpers'
 import {
 	buildMergedTcTokenIndexWrite,
 	isTcTokenExpired,
@@ -1784,6 +1785,62 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 		}
 	}
 
+	// Top-level <status> stanzas: WhatsApp delivers some accounts'
+	// contact statuses this way instead of <message
+	// from="status@broadcast">. Without a handler the stanza is never
+	// acked, the server holds statuses back, and the stream is cut
+	// after ~50 minutes. Ack first (class=status), then surface the
+	// status through messages.upsert in the usual status@broadcast
+	// shape so existing handlers — and statusAutoSeen/React — work.
+	const seenStatusStanzaIds = new Set<string>()
+	const handleStatusStanza = async (node: BinaryNode) => {
+		await sendMessageAck(node)
+
+		const msg = statusMessageFromStanza(node, authState.creds.me)
+		if (!msg?.key.id) {
+			logger.debug({ attrs: node.attrs }, 'status stanza without id/poster, acked and dropped')
+			return
+		}
+
+		if (seenStatusStanzaIds.has(msg.key.id)) {
+			return
+		}
+
+		seenStatusStanzaIds.add(msg.key.id)
+		if (seenStatusStanzaIds.size > 2000) {
+			seenStatusStanzaIds.clear()
+		}
+
+		// The stanza carries the same <enc> payload a status message
+		// would; decrypt it when possible, but a key-only upsert is
+		// still enough for seen/react, so never let decrypt failure
+		// swallow the status.
+		try {
+			const messageNode: BinaryNode = {
+				...node,
+				tag: 'message',
+				attrs: { ...node.attrs, from: STATUS_BROADCAST_JID }
+			}
+			const { fullMessage, decrypt } = decryptMessageNode(
+				messageNode,
+				authState.creds.me!.id,
+				authState.creds.me!.lid || '',
+				signalRepository,
+				logger
+			)
+			await messageMutex.mutex(async () => {
+				await decrypt()
+			})
+			if (fullMessage.message) {
+				msg.message = fullMessage.message
+			}
+		} catch (err) {
+			logger.debug({ err, msgId: msg.key.id }, 'status stanza decrypt failed, emitting key-only')
+		}
+
+		await upsertMessage(msg, node.attrs.offline ? 'append' : 'notify')
+	}
+
 	const handleCall = async (node: BinaryNode) => {
 		try {
 			const { attrs } = node
@@ -1953,7 +2010,8 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 			['message', handleMessage],
 			['call', handleCall],
 			['receipt', handleReceipt],
-			['notification', handleNotification]
+			['notification', handleNotification],
+			['status', handleStatusStanza]
 		]),
 		{
 			isWsOpen: () => ws.isOpen,
@@ -2002,6 +2060,10 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 
 	ws.on('CB:call', async (node: BinaryNode) => {
 		await processNode('call', node, 'handling call', handleCall)
+	})
+
+	ws.on('CB:status', async (node: BinaryNode) => {
+		await processNode('status', node, 'handling status stanza', handleStatusStanza)
 	})
 
 	ws.on('CB:receipt', async node => {

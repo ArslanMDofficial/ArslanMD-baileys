@@ -1,10 +1,12 @@
 import type { WAMessage, WAMessageKey } from '../../Types/Message'
 import { resolveAutoAndroidBrowser } from '../../Utils/auto-android-identity'
+import { buildAckStanza } from '../../Utils/stanza-ack'
 import {
 	buildStatusReaction,
 	buildStatusReceiptTargets,
 	isStatusMessage,
 	STATUS_BROADCAST_JID,
+	statusMessageFromStanza,
 	statusPosterJid
 } from '../../Utils/status-helpers'
 import { isViewOnceMessage, ViewOnceCache } from '../../Utils/view-once-cache'
@@ -153,5 +155,61 @@ describe('status helpers', () => {
 		expect(
 			isStatusMessage({ key: { ...statusKey('S2', '923001111111@s.whatsapp.net'), fromMe: true } } as WAMessage)
 		).toBe(false)
+	})
+})
+
+describe('top-level <status> stanza', () => {
+	const stanza = {
+		tag: 'status',
+		attrs: {
+			id: '3EB0STATUS1',
+			from: 'status@broadcast',
+			participant: '123456789012345@lid',
+			participant_pn: '923001111111@s.whatsapp.net',
+			t: '1765800000',
+			notify: 'Qadeer',
+			type: 'text'
+		},
+		content: []
+	}
+
+	it('builds a status@broadcast message with LID participant and PN alt', () => {
+		const msg = statusMessageFromStanza(stanza, { id: '923009999999@s.whatsapp.net' })
+		expect(msg?.key).toEqual({
+			remoteJid: STATUS_BROADCAST_JID,
+			id: '3EB0STATUS1',
+			fromMe: false,
+			participant: '123456789012345@lid',
+			participantAlt: '923001111111@s.whatsapp.net'
+		})
+		expect(msg?.messageTimestamp).toBe(1765800000)
+		expect(isStatusMessage(msg!)).toBe(true)
+	})
+
+	it('addresses seen receipts and reactions to the PN, not the LID', () => {
+		const msg = statusMessageFromStanza(stanza)!
+		expect(buildStatusReceiptTargets([msg.key])).toEqual([
+			{ jid: STATUS_BROADCAST_JID, participant: '923001111111@s.whatsapp.net', messageIds: ['3EB0STATUS1'] }
+		])
+		expect(statusPosterJid(msg.key)).toBe('923001111111@s.whatsapp.net')
+	})
+
+	it('acks with class=status so the server stops holding statuses back', () => {
+		expect(buildAckStanza(stanza)).toEqual({
+			tag: 'ack',
+			attrs: {
+				id: '3EB0STATUS1',
+				to: 'status@broadcast',
+				class: 'status',
+				participant: '123456789012345@lid',
+				type: 'text'
+			}
+		})
+	})
+
+	it('marks own status fromMe and drops stanzas without id/poster', () => {
+		const own = statusMessageFromStanza(stanza, { id: '923001111111@s.whatsapp.net' })
+		expect(own?.key.fromMe).toBe(true)
+		expect(statusMessageFromStanza({ tag: 'status', attrs: { from: 'status@broadcast' } })).toBeUndefined()
 	})
 })
