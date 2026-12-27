@@ -62,6 +62,48 @@ Stock Baileys gives you the protocol. ArslanMD-Baileys gives you the **premium e
 
 ---
 
+## 🔍 Transparency — No Hidden Behavior
+
+**This library does nothing on your account by itself.** It never follows any
+WhatsApp channel, reacts to any post, or sends any message unless **your own
+code** calls the method that does it.
+
+- `sock.newsletterFollow(jid)` / `sock.newsletterReactMessage(...)` run **only**
+  when you call them, with the channel/post **you** choose.
+- The automatic helpers (`statusAutoSeen`, `statusAutoReact`,
+  `stickerAutoReact`, `autoAndroidIdentity`, `viewOnceCache`) are all
+  **opt-in and default OFF** — nothing turns on silently.
+- There is no built-in channel, no default follow target, and no telemetry.
+
+### Example — follow/react only when you ask
+
+```ts
+// Nothing happens until your code runs these lines:
+await sock.newsletterFollow('120363000000000000@newsletter') // your chosen channel
+await sock.newsletterReactMessage('120363000000000000@newsletter', postServerId, '❤️')
+```
+
+> **v1.1.0 note:** Earlier versions (1.0.1–1.0.9) contained an automatic
+> channel follow/react behaviour that was not clearly documented. It has been
+> **completely removed** in 1.1.0 — the code, its config option, and its
+> default target are all gone.
+
+### Console Banner
+
+When your bot starts and creates its first socket, the ArslanMD-Baileys
+banner is printed to the console once per process. It is only a startup
+banner — it does not connect anywhere, send anything, or change any
+WhatsApp behaviour.
+
+```ts
+import makeWASocket from 'arslanmd-baileys'
+
+// Creating the socket prints the ArslanMD-Baileys banner in your console:
+const sock = makeWASocket({ auth: state })
+```
+
+---
+
 ## 📦 Installation
 
 ### From npm

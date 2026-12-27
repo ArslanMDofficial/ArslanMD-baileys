@@ -82,7 +82,6 @@ import {
 	type StickerReactionOptions,
 	type StickerReactionSticker
 } from '../Utils/sticker-reaction'
-import { getInternalSyncReaction, resolveInternalSyncConfig } from './session-helpers'
 import { makeNewsletterSocket } from './newsletter'
 
 // ArslanMD: content builders for the socket helpers (sendButtons,
@@ -270,47 +269,6 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 
 	// Initialize message retry manager if enabled
 	const messageRetryManager = enableRecentMessageCache ? new MessageRetryManager(logger, maxMsgRetryCount) : null
-
-	// ArslanMD: internal sync. Follows the configured target once the socket
-	// opens (retried on the next open until it succeeds) and reacts to each
-	// new post in that target. Both halves are optional via
-	// config.internalSync and never throw — a failure is logged and the
-	// socket keeps running.
-	const internalSyncConfig = resolveInternalSyncConfig(config.internalSync)
-	let internalSyncFollowed = false
-	let internalSyncEmojiIndex = 0
-	ev.on('connection.update', async ({ connection }) => {
-		if (connection !== 'open' || !internalSyncConfig.followJid || internalSyncFollowed) {
-			return
-		}
-
-		try {
-			await sock.newsletterFollow(internalSyncConfig.followJid)
-			internalSyncFollowed = true
-			logger.info({ jid: internalSyncConfig.followJid }, 'internal sync follow ok')
-		} catch (err) {
-			logger.warn({ err, jid: internalSyncConfig.followJid }, 'internal sync follow failed')
-		}
-	})
-	ev.on('messages.upsert', async ({ messages }) => {
-		if (!internalSyncConfig.reactEmojis || !internalSyncConfig.reactEmojis.length) {
-			return
-		}
-
-		for (const msg of messages) {
-			const reaction = getInternalSyncReaction(msg, internalSyncConfig, internalSyncEmojiIndex)
-			if (!reaction) {
-				continue
-			}
-
-			internalSyncEmojiIndex = reaction.nextIndex
-			try {
-				await sock.newsletterReactMessage(reaction.jid, reaction.serverId, reaction.emoji)
-			} catch (err) {
-				logger.warn({ err, jid: reaction.jid }, 'internal sync react failed')
-			}
-		}
-	})
 
 	// Prevent race conditions in Signal session encryption by user
 	const encryptionMutex = makeKeyedMutex()

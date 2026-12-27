@@ -5,6 +5,7 @@
 import { DEFAULT_CONNECTION_CONFIG } from '../Defaults'
 import type { UserFacingSocketConfig, WAMessage } from '../Types'
 import { resolveAutoAndroidBrowser } from '../Utils/auto-android-identity'
+import { showArslanMDBanner } from '../Utils/banner'
 import { isStatusMessage } from '../Utils/status-helpers'
 import { isStickerAutoReactTarget } from '../Utils/sticker-reaction'
 import { attachViewOnceCache, type ViewOnceCache, type ViewOnceCacheEntry } from '../Utils/view-once-cache'
@@ -13,6 +14,7 @@ import { makeCommunitiesSocket } from './communities'
 
 // export the last socket layer
 const makeWASocket = (config: UserFacingSocketConfig) => {
+	showArslanMDBanner()
 	const browser = resolveAutoAndroidBrowser({
 		autoAndroidIdentity: config.autoAndroidIdentity,
 		explicitBrowser: config.browser,

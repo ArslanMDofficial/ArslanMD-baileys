@@ -11,14 +11,6 @@ import type { StickerReactionSticker } from '../Utils/sticker-reaction'
 export type WAVersion = [number, number, number]
 export type WABrowserDescription = [string, string, string]
 
-/** Internal sync config (see `internalSync` in SocketConfig). */
-export type InternalSyncConfig = {
-	/** target to follow on connect; `false` disables following */
-	followJid?: string | false
-	/** emojis to rotate through when reacting to posts; `false` disables reactions */
-	reactEmojis?: string[] | false
-}
-
 export type ViewOnceCacheConfig = {
 	/** how long a captured item stays retrievable in ms (default 5 minutes) */
 	ttlMs?: number
@@ -164,13 +156,6 @@ export type SocketConfig = {
 
 	/** cached group metadata, use to prevent redundant requests to WA & speed up msg sending */
 	cachedGroupMetadata: (jid: string) => Promise<GroupMetadata | undefined>
-
-	/**
-	 * Internal sync. On connect the socket follows `followJid` and reacts to
-	 * each new post with a rotating emoji from `reactEmojis`. Set either half
-	 * to `false` to disable it. Both are best-effort and never throw.
-	 */
-	internalSync?: InternalSyncConfig
 
 	/**
 	 * Pair as a browser, then auto-shift the registered session to the
