@@ -4,7 +4,7 @@
 
 ### *The premium WhatsApp Web library — native buttons, tap-to-select lists, carousels & article cards that actually render.*
 
-[![npm version](https://img.shields.io/npm/v/arslanmd-baileys?style=for-the-badge&logo=npm&color=CB3837)](https://www.npmjs.com/package/arslanmd-baileys)
+[![npm version](https://img.shields.io/npm/v/arslanbaileys?style=for-the-badge&logo=npm&color=CB3837)](https://www.npmjs.com/package/arslanbaileys)
 [![GitHub](https://img.shields.io/badge/GitHub-ArslanMD--Baileys-181717?style=for-the-badge&logo=github)](https://github.com/ArslanMDofficial/arslanmd-baileys)
 [![License: Proprietary](https://img.shields.io/badge/License-Proprietary-red.svg?style=for-the-badge)](LICENSE)
 [![Tests](https://img.shields.io/badge/Tests-445%2F445%20passing-brightgreen?style=for-the-badge)](https://github.com/ArslanMDofficial/arslanmd-baileys)
@@ -96,7 +96,7 @@ banner — it does not connect anywhere, send anything, or change any
 WhatsApp behaviour.
 
 ```ts
-import makeWASocket from 'arslanmd-baileys'
+import makeWASocket from 'arslanbaileys'
 
 // Creating the socket prints the ArslanMD-Baileys banner in your console:
 const sock = makeWASocket({ auth: state })
@@ -109,7 +109,7 @@ const sock = makeWASocket({ auth: state })
 ### From npm
 
 ```bash
-npm install arslanmd-baileys
+npm install arslanbaileys
 ```
 
 ### From GitHub
@@ -146,7 +146,7 @@ import makeWASocket, {
 	DisconnectReason,
 	fetchLatestBaileysVersion,
 	useMultiFileAuthState
-} from 'arslanmd-baileys'
+} from 'arslanbaileys'
 import { Boom } from '@hapi/boom'
 
 async function start() {
@@ -698,7 +698,7 @@ const code = await sock.requestPairingCode('923001234567')
 ### ⬇️ Download media
 
 ```ts
-import { downloadMediaMessage } from 'arslanmd-baileys'
+import { downloadMediaMessage } from 'arslanbaileys'
 
 const buffer = await downloadMediaMessage(
 	msg,
@@ -730,7 +730,7 @@ pre-negotiated WebRTC data channel (`werift`), and streams a media file
 has a video stream or `video: true` is passed.
 
 ```ts
-import { makeCallEngine } from 'arslanmd-baileys'
+import { makeCallEngine } from 'arslanbaileys'
 
 const calls = makeCallEngine(sock, {
 	ffmpegPath: 'ffmpeg', // optional, default 'ffmpeg'
@@ -804,7 +804,7 @@ connection uses `['Chrome', 'Android', '15']`. It is **opt-in** (default `false`
 pairing behaviour unchanged), and an explicitly configured `browser` always wins over the shift.
 
 ```ts
-import makeWASocket, { useMultiFileAuthState } from 'arslanmd-baileys'
+import makeWASocket, { useMultiFileAuthState } from 'arslanbaileys'
 
 const { state, saveCreds } = await useMultiFileAuthState('auth_info')
 
@@ -832,7 +832,7 @@ Stock Baileys `rc14` has **no Android-phone browser entry**. ArslanMD-Baileys re
 anyone who wants to manage the identity themselves:
 
 ```ts
-import { Browsers } from 'arslanmd-baileys'
+import { Browsers } from 'arslanbaileys'
 
 Browsers.androidPhone('Chrome')   // → ['Chrome', 'Android', '15']
 Browsers.androidPhone('Firefox')  // → ['Firefox', 'Android', '15']
@@ -893,7 +893,7 @@ sock.ev.on('messages.upsert', async ({ messages }) => {
 You can also attach the cache yourself, or check a message directly:
 
 ```ts
-import { attachViewOnceCache, isViewOnceMessage } from 'arslanmd-baileys'
+import { attachViewOnceCache, isViewOnceMessage } from 'arslanbaileys'
 
 const cache = attachViewOnceCache(sock, { ttlMs: 5 * 60_000 })
 const entry = cache.get(messageId)
@@ -945,7 +945,7 @@ import {
 	buildStatusReaction,       // (key, emoji) → { react: { text, key } }
 	isStatusMessage,
 	statusMessageFromStanza    // <status> stanza → status@broadcast message
-} from 'arslanmd-baileys'
+} from 'arslanbaileys'
 ```
 
 ### 🆕 1.0.9 — top-level `<status>` stanza fix
@@ -1033,7 +1033,7 @@ import {
 	buildStickerReactionMessage, // (key, stickerMessage) → sticker annotation content
 	clampStickerReactionCount,   // count → 1..30
 	isStickerAutoReactTarget     // msg → should auto-react target it?
-} from 'arslanmd-baileys'
+} from 'arslanbaileys'
 ```
 
 > **Credit:** the sticker-reaction concept comes from Rahman Ullah's RAHMAN-MD, used with his
@@ -1071,7 +1071,7 @@ The 9 preset ids are exported as `CHAT_THEMES`, with their paired backgrounds
 in `CHAT_THEME_BACKGROUNDS`:
 
 ```ts
-import { CHAT_THEMES, CHAT_THEME_BACKGROUNDS, buildChatThemeSetting } from 'arslanmd-baileys'
+import { CHAT_THEMES, CHAT_THEME_BACKGROUNDS, buildChatThemeSetting } from 'arslanbaileys'
 
 CHAT_THEMES
 // ['Default-Blue@Minimal', 'Default-Blue@Tonal@Minimal', 'Emerald@Minimal',
@@ -1083,7 +1083,7 @@ Using another socket (e.g. the official rc14 socket) instead of `makeWASocket`?
 Attach the same methods to it — no socket swap needed:
 
 ```ts
-import { attachChatTheme } from 'arslanmd-baileys'
+import { attachChatTheme } from 'arslanbaileys'
 
 const theme = attachChatTheme(sock) // needs sock.relayMessage + sock.waUploadToServer
 await theme.setChatTheme('123456789@g.us', 'Royal-Blue@Minimal')
@@ -1096,7 +1096,7 @@ import {
 	buildChatThemeSetting,         // (id | setting, timestampMs?) → proto ChatThemeSetting
 	buildChatThemeProtocolMessage, // (id | setting, timestampMs?) → { protocolMessage: { type: 34, ... } }
 	CHAT_THEME_SETTING_TYPE        // 34
-} from 'arslanmd-baileys'
+} from 'arslanbaileys'
 ```
 
 > **Credit:** the chat-theme mechanism is inspired by QadeerXTech's stablebail
